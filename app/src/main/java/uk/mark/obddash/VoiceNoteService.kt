@@ -64,6 +64,16 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
     }
 
     private fun launchDash() {
+        // Wake the screen first – a locked, sleeping phone just shows black on the radio otherwise.
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            @Suppress("DEPRECATION")
+            val wake = pm.newWakeLock(
+                android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "c1dash:radio"
+            )
+            wake.acquire(15_000)
+        } catch (_: Exception) {}
         try {
             startActivity(Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
