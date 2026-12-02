@@ -132,11 +132,14 @@ class ObdConnection(
     }
 
     private fun initElm() {
-        cmd("ATZ", 3000)
-        Thread.sleep(500)
+        cmd("ATZ", 5000)
+        Thread.sleep(800)
+        cmd("ATE0")
         for (c in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1", "ATSP0")) cmd(c)
         // First real request makes the ELM search for the car's protocol – can be slow.
-        supported = parseSupported(cmd("0100", 15000))
+        // Makes the ELM search for the car's protocol. Not used to skip PIDs any more:
+        // a bad reply here used to blank the whole dash.
+        cmd("0100", 15000)
         val dp = clean(cmd("ATDPN")).removePrefix("A")
         isCan = dp.isNotEmpty() && dp[0] in "6789"
     }
@@ -166,7 +169,7 @@ class ObdConnection(
                 r.throttlePct = pid(0x11)?.let { it[0] * 100 / 255 }
             }
             if (cycle % 10 == 0) {
-                r.volts = clean(cmd("ATRV")).removeSuffix("V").toFloatOrNull()
+                r.volts = Regex("(\\d{1,2}\\.\\d)V").find(clean(cmd("ATRV")))?.groupValues?.get(1)?.toFloatOrNull()
             }
             val copy = r.copy()
             post { listener.onReading(copy) }
@@ -187,6 +190,7 @@ class ObdConnection(
                 if (ch < 0) throw IOException("dongle closed")
                 if (ch == '>'.code) {
                     silentReplies = 0
+                    addLog(c, sb.toString())
                     return sb.toString()
                 }
                 sb.append(ch.toChar())
@@ -195,6 +199,7 @@ class ObdConnection(
             }
         }
         // Dongle went quiet (out of range, unplugged, asleep): force a fresh reconnect.
+        addLog(c, "(no reply)")
         if (++silentReplies >= 6) throw IOException("dongle stopped answering")
         return ""
     }
@@ -203,8 +208,6 @@ class ObdConnection(
         s.uppercase().replace("SEARCHING...", "").replace(" ", "").trim()
 
     private fun pid(p: Int): IntArray? {
-        val sup = supported
-        if (sup != null && p !in sup) return null
         val hexPid = "%02X".format(p)
         val resp = clean(cmd("01$hexPid"))
         val key = "41$hexPid"
@@ -256,6 +259,20 @@ class ObdConnection(
 
     companion object {
         @Volatile private var current: ObdConnection? = null
+        private val logLines = ArrayDeque<String>()
+
+        private fun addLog(cmd: String, reply: String) {
+            val r = reply.replace("\r", " | ").replace("\n", " ").trim()
+            synchronized(logLines) {
+                logLines.addLast("$cmd  →  $r")
+                while (logLines.size > 40) logLines.removeFirst()
+            }
+        }
+
+        /** The last 40 commands and what the dongle said back, newest at the bottom. */
+        fun log(): String = synchronized(logLines) {
+            if (logLines.isEmpty()) "Nothing yet – not connected." else logLines.joinToString("\n")
+        }
         val SPP: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     }
 }

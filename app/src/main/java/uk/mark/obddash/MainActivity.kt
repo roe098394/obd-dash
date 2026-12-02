@@ -250,11 +250,17 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 "Choose OBD dongle",
                 if (auto) "Auto-start with radio: ON (tap to turn off)" else "Auto-start with radio: OFF (tap to turn on)",
                 "Voice notes",
+                "Dongle log (for fixing problems)",
             )) { _, i ->
                 when (i) {
                     0 -> pickDevice()
                     1 -> toggleAutoStart(!auto)
-                    else -> voiceSettings()
+                    2 -> voiceSettings()
+                    else -> AlertDialog.Builder(this)
+                        .setTitle("Dongle log")
+                        .setMessage(ObdConnection.log())
+                        .setPositiveButton("OK", null)
+                        .show()
                 }
             }
             .setNegativeButton("Close", null)
