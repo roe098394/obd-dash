@@ -58,7 +58,10 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             // sometimes pops its own screen up afterwards, which hides the dash behind the lock
             // screen (black on the radio), so bring the dash back to the front a few more times.
             main.removeCallbacksAndMessages(null)
-            for (delay in longArrayOf(8_000, 16_000, 26_000, 40_000)) {
+            // Wake the phone and open the mirroring app first: when the phone's asleep as the
+            // radio powers up, the mirroring app doesn't start by itself and the radio stays black.
+            main.postDelayed({ if (usbDataConnected()) { wakeScreen(); launchMirroring() } }, 2_000)
+            for (delay in longArrayOf(10_000, 18_000, 28_000, 42_000)) {
                 main.postDelayed({ if (usbDataConnected()) launchDash() }, delay)
             }
         }
@@ -70,8 +73,22 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         return state?.getBooleanExtra("connected", false) ?: false
     }
 
+    private fun launchMirroring() {
+        try {
+            val i = packageManager.getLaunchIntentForPackage(MIRRORING_APP) ?: return
+            startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {}
+    }
+
     private fun launchDash() {
-        // Wake the screen first – a locked, sleeping phone just shows black on the radio otherwise.
+        wakeScreen()
+        try {
+            startActivity(Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        } catch (_: Exception) {}
+    }
+
+    private fun wakeScreen() {
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
             @Suppress("DEPRECATION")
@@ -80,10 +97,6 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
                 "c1dash:radio"
             )
             wake.acquire(20_000)
-        } catch (_: Exception) {}
-        try {
-            startActivity(Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
         } catch (_: Exception) {}
     }
 
@@ -334,6 +347,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         const val KEY_CHATS = "voiceChats"
         const val KEY_MUTED = "voiceMuted"
         const val KEY_AUTOSTART = "autoStart"
+        private const val MIRRORING_APP = "com.sagetech.mirroringapp"
         private val WHATSAPP = setOf("com.whatsapp", "com.whatsapp.w4b")
 
         fun hasAccess(ctx: Context): Boolean {

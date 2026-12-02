@@ -10,6 +10,10 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 
+    <queries>
+        <package android:name="com.sagetech.mirroringapp" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:requestLegacyExternalStorage="true"
