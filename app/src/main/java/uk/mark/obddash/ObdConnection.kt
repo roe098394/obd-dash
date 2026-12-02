@@ -44,11 +44,14 @@ class ObdConnection(
     private lateinit var inp: InputStream
     private lateinit var out: OutputStream
     private var isCan = false
+    private var silentReplies = 0
     private var supported: Set<Int>? = null
     private val main = Handler(Looper.getMainLooper())
 
     fun start() {
         if (running) return
+        current?.let { if (it !== this) it.stop() }
+        current = this
         running = true
         thread = Thread({ loop() }, "obd").also { it.start() }
     }
@@ -77,18 +80,8 @@ class ObdConnection(
                 val dev = adapter.getRemoteDevice(address)
                 try { adapter.cancelDiscovery() } catch (_: Exception) {}
 
-                var s = dev.createRfcommSocketToServiceRecord(SPP)
-                socket = s
-                try {
-                    s.connect()
-                } catch (e: IOException) {
-                    // Many cheap clones only answer on channel 1.
-                    try { s.close() } catch (_: Exception) {}
-                    val m = dev.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-                    s = m.invoke(dev, 1) as BluetoothSocket
-                    socket = s
-                    s.connect()
-                }
+                val s = connectSocket(dev)
+                silentReplies = 0
                 inp = s.inputStream
                 out = s.outputStream
 
@@ -104,6 +97,38 @@ class ObdConnection(
             }
         }
         closeSocket()
+    }
+
+    /**
+     * Cheap ELM327 clones are fussy: try the normal secure socket, then insecure,
+     * then the raw channel-1 trick. Whichever answers first wins.
+     */
+    @SuppressLint("MissingPermission")
+    private fun connectSocket(dev: android.bluetooth.BluetoothDevice): BluetoothSocket {
+        val attempts: List<() -> BluetoothSocket> = listOf(
+            { dev.createRfcommSocketToServiceRecord(SPP) },
+            { dev.createInsecureRfcommSocketToServiceRecord(SPP) },
+            {
+                val m = dev.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                m.invoke(dev, 1) as BluetoothSocket
+            },
+        )
+        var lastError: Exception? = null
+        for (make in attempts) {
+            if (!running) break
+            var sock: BluetoothSocket? = null
+            try {
+                sock = make()
+                socket = sock
+                sock.connect()
+                return sock
+            } catch (e: Exception) {
+                lastError = e
+                try { sock?.close() } catch (_: Exception) {}
+                try { Thread.sleep(700) } catch (_: InterruptedException) {}
+            }
+        }
+        throw lastError ?: IOException("couldn't connect")
     }
 
     private fun initElm() {
@@ -160,12 +185,17 @@ class ObdConnection(
             if (inp.available() > 0) {
                 val ch = inp.read()
                 if (ch < 0) throw IOException("dongle closed")
-                if (ch == '>'.code) return sb.toString()
+                if (ch == '>'.code) {
+                    silentReplies = 0
+                    return sb.toString()
+                }
                 sb.append(ch.toChar())
             } else {
                 Thread.sleep(10)
             }
         }
+        // Dongle went quiet (out of range, unplugged, asleep): force a fresh reconnect.
+        if (++silentReplies >= 6) throw IOException("dongle stopped answering")
         return ""
     }
 
@@ -225,6 +255,7 @@ class ObdConnection(
     }
 
     companion object {
+        @Volatile private var current: ObdConnection? = null
         val SPP: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     }
 }
