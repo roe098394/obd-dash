@@ -52,8 +52,13 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (!prefs.getBoolean(KEY_AUTOSTART, true)) return
-            // Give the radio's mirroring app a few seconds to start first.
-            main.postDelayed({ if (usbDataConnected()) launchDash() }, 8_000)
+            // Give the radio's mirroring app a few seconds to start first. The mirroring app
+            // sometimes pops its own screen up afterwards, which hides the dash behind the lock
+            // screen (black on the radio), so bring the dash back to the front a few more times.
+            main.removeCallbacksAndMessages(null)
+            for (delay in longArrayOf(8_000, 16_000, 26_000, 40_000)) {
+                main.postDelayed({ if (usbDataConnected()) launchDash() }, delay)
+            }
         }
     }
 
@@ -72,7 +77,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
                 android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
                 "c1dash:radio"
             )
-            wake.acquire(15_000)
+            wake.acquire(20_000)
         } catch (_: Exception) {}
         try {
             startActivity(Intent(this, MainActivity::class.java)
