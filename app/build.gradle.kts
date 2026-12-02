@@ -11,11 +11,26 @@ android {
         applicationId = "uk.mark.obddash"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        // GitHub's build number, so the app can tell when a newer build is out.
+        val build = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        versionCode = build
+        versionName = "build $build"
+    }
+
+    // Fixed signing key so updates install over the top of the old version.
+    signingConfigs {
+        create("dash") {
+            storeFile = file("dash.keystore")
+            storePassword = "c1dash"
+            keyAlias = "c1dash"
+            keyPassword = "c1dash"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("dash")
+        }
         release {
             isMinifyEnabled = false
         }

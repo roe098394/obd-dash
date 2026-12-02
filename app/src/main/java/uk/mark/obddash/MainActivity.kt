@@ -6,11 +6,15 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -28,9 +32,9 @@ import java.util.Locale
 
 class MainActivity : Activity(), ObdConnection.Listener {
 
-    private lateinit var speedGauge: GaugeView
+    private lateinit var tempGauge: GaugeView
     private lateinit var rpmGauge: GaugeView
-    private lateinit var coolantText: TextView
+    private lateinit var idleText: TextView
     private lateinit var intakeText: TextView
     private lateinit var loadText: TextView
     private lateinit var throttleText: TextView
@@ -45,6 +49,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private var todayKm = 0.0
     private var todayDate = ""
     private var lastSpeedTime = 0L
+    private var idleSec = 0.0
+    private lateinit var updater: Updater
     private var lastSave = 0L
 
     private val prefs by lazy { getSharedPreferences("dash", Context.MODE_PRIVATE) }
@@ -56,8 +62,15 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
         todayDate = prefs.getString("todayDate", "") ?: ""
         todayKm = prefs.getFloat("todayKm", 0f).toDouble()
+        idleSec = prefs.getFloat("idleSec", 0f).toDouble()
         checkNewDay()
         showToday()
+
+        updater = Updater(this)
+        val filter = IntentFilter(Updater.ACTION_INSTALL)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(installReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(installReceiver, filter)
+        checkForUpdate(quiet = true)
 
         if (Build.VERSION.SDK_INT >= 31 &&
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
@@ -87,6 +100,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     override fun onDestroy() {
         obd?.stop()
         saveToday()
+        try { unregisterReceiver(installReceiver) } catch (_: Exception) {}
         super.onDestroy()
     }
 
@@ -154,10 +168,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     override fun onReading(r: ObdConnection.Reading) {
-        speedGauge.value = r.speedKmh?.let { (it * KM_TO_MI).toFloat() }
+        tempGauge.value = r.coolantC?.toFloat()
         rpmGauge.value = r.rpm?.toFloat()
 
-        setTile(coolantText, r.coolantC?.let { "$it°C" }, warn = (r.coolantC ?: 0) >= 105)
         setTile(intakeText, r.intakeC?.let { "$it°C" }, warn = false)
         setTile(loadText, r.loadPct?.let { "$it%" }, warn = false)
         setTile(throttleText, r.throttlePct?.let { "$it%" }, warn = false)
@@ -171,7 +184,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
         if (sp != null) {
             if (lastSpeedTime != 0L) {
                 val hours = (now - lastSpeedTime) / 3_600_000.0
-                if (hours > 0 && hours < 30.0 / 3600) todayKm += sp * hours
+                if (hours > 0 && hours < 30.0 / 3600) {
+                    todayKm += sp * hours
+                    // Engine running but not moving = idling.
+                    if (sp == 0 && (r.rpm ?: 0) > 300) idleSec += hours * 3600
+                }
             }
             lastSpeedTime = now
         } else {
@@ -216,6 +233,63 @@ class MainActivity : Activity(), ObdConnection.Listener {
             .show()
     }
 
+    // ---------- Updates ----------
+
+    private fun checkForUpdate(quiet: Boolean) {
+        if (!quiet) statusText.text = "Checking for updates…"
+        updater.check { rel, error -> onUpdateChecked(rel, error, quiet) }
+    }
+
+    private fun onUpdateChecked(rel: Updater.Release?, error: String?, quiet: Boolean) {
+        if (error != null) {
+            if (!quiet) statusText.text = "Update check failed: $error"
+            return
+        }
+        if (rel == null) {
+            if (!quiet) statusText.text = "You're on the newest version (build ${updater.installedBuild()})"
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Update available")
+            .setMessage("Build ${rel.number} is out (you have build ${updater.installedBuild()}). Install it now?")
+            .setPositiveButton("Update") { _, _ -> startUpdate(rel) }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    private fun startUpdate(rel: Updater.Release) {
+        if (!packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this)
+                .setTitle("One-time permission")
+                .setMessage("Allow C1 Dash to install updates on the next screen, then come back and tap Update again.")
+                .setPositiveButton("OK") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                }
+                .show()
+            return
+        }
+        statusText.text = "Downloading update…"
+        updater.downloadAndInstall(rel) { err -> statusText.text = "Update failed: $err" }
+    }
+
+    private val installReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+                PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                    @Suppress("DEPRECATION")
+                    val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                    if (confirm != null) {
+                        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(confirm)
+                    }
+                }
+                PackageInstaller.STATUS_SUCCESS -> statusText.text = "Updated"
+                else -> statusText.text = "Update failed: " +
+                    (intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "unknown error")
+            }
+        }
+    }
+
     // ---------- Today's mileage ----------
 
     private fun dateNow(): String = SimpleDateFormat("yyyy-MM-dd", Locale.UK).format(Date())
@@ -225,23 +299,28 @@ class MainActivity : Activity(), ObdConnection.Listener {
         if (d != todayDate) {
             todayDate = d
             todayKm = 0.0
+            idleSec = 0.0
             saveToday()
         }
     }
 
     private fun saveToday() {
-        prefs.edit().putString("todayDate", todayDate).putFloat("todayKm", todayKm.toFloat()).apply()
+        prefs.edit().putString("todayDate", todayDate).putFloat("todayKm", todayKm.toFloat())
+            .putFloat("idleSec", idleSec.toFloat()).apply()
     }
 
     private fun showToday() {
         todayText.text = String.format(Locale.UK, "%.1f mi", todayKm * KM_TO_MI)
+        val mins = (idleSec / 60).toInt()
+        idleText.text = if (mins >= 60) String.format(Locale.UK, "%dh %02dm", mins / 60, mins % 60) else "${mins}m"
     }
 
     private fun confirmResetToday() {
         AlertDialog.Builder(this)
-            .setTitle("Reset today's miles?")
+            .setTitle("Reset today's miles and idle time?")
             .setPositiveButton("Reset") { _, _ ->
                 todayKm = 0.0
+                idleSec = 0.0
                 saveToday()
                 showToday()
             }
@@ -265,10 +344,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
         // Rev counter is the main, biggest dial.
         rpmGauge = GaugeView(this, "REVS", "×1000 rpm", 7000f, 6000f,
             minorStep = 500f, majorStep = 1000f, labelDivide = 1000f)
-        speedGauge = GaugeView(this, "SPEED", "mph", 100f, 71f,
+        tempGauge = GaugeView(this, "COOLANT", "°C", 130f, 105f,
             minorStep = 10f, majorStep = 20f)
         top.addView(rpmGauge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.4f))
-        top.addView(speedGauge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        top.addView(tempGauge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
 
         val tiles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val row1 = tileRow(tiles)
@@ -276,7 +355,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         val row3 = tileRow(tiles)
         todayText = tile(row1, "TODAY")
         voltsText = tile(row1, "BATTERY")
-        coolantText = tile(row2, "COOLANT")
+        idleText = tile(row2, "IDLE TODAY")
         intakeText = tile(row2, "AIR IN")
         loadText = tile(row3, "LOAD")
         throttleText = tile(row3, "THROTTLE")
@@ -304,6 +383,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         })
         bar.addView(button("Reset today") { confirmResetToday() })
         bar.addView(button("Dongle") { pickDevice() })
+        bar.addView(button("Update") { checkForUpdate(quiet = false) })
         root.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52f)))
 
         setContentView(root)
