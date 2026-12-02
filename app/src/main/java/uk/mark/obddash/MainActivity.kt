@@ -183,7 +183,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     private fun startIphone() {
         if (::iphone.isInitialized) return
-        iphone = IphoneKeyboard(this) { msg -> statusText.text = msg }
+        iphone = IphoneKeyboard(this) { msg ->
+            statusText.text = msg
+            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+        }
         iphone.start()
     }
 
@@ -345,7 +348,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         }
         AlertDialog.Builder(this)
             .setTitle("iPhone buttons")
-            .setMessage("$state\n\nThe buttons go to the iPhone's home screen, search for the app and open it. The iPhone needs to be unlocked.")
+            .setMessage("$state\n" + (if (works) "Last: ${iphone.lastInfo}\n" else "") + "\nThe buttons go to the iPhone's home screen, search for the app and open it. The iPhone needs to be unlocked.")
             .setPositiveButton("Pair iPhone") { _, _ -> pairIphone() }
             .setNeutralButton("Choose apps") { _, _ -> chooseIphoneApps() }
             .setNegativeButton("Close", null)

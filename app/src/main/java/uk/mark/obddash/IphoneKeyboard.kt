@@ -33,6 +33,9 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
         private set
     @Volatile var supported = true
         private set
+    @Volatile private var bootMode = false
+    @Volatile var lastInfo = "nothing sent yet"
+        private set
 
     val connected: Boolean get() = host != null
 
@@ -111,6 +114,28 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
                 }
             }
         }
+
+        // The iPhone asks a keyboard a few things when it connects; answer them, or it may
+        // quietly ignore our key presses.
+        override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {
+            try {
+                if (type == BluetoothHidDevice.REPORT_TYPE_INPUT) {
+                    hid?.replyReport(device, type, REPORT_ID.toByte(), ByteArray(8))
+                } else {
+                    hid?.reportError(device, BluetoothHidDevice.ERROR_RSP_UNSUPPORTED_REQ)
+                }
+            } catch (_: Exception) {}
+            lastInfo = "iPhone asked for a report (type $type)"
+        }
+
+        override fun onSetReport(device: BluetoothDevice, type: Byte, id: Byte, data: ByteArray?) {
+            try { hid?.reportError(device, BluetoothHidDevice.ERROR_RSP_SUCCESS) } catch (_: Exception) {}
+        }
+
+        override fun onSetProtocol(device: BluetoothDevice, protocol: Byte) {
+            bootMode = protocol == BluetoothHidDevice.PROTOCOL_BOOT_MODE
+            lastInfo = if (bootMode) "iPhone chose boot keyboard mode" else "iPhone chose normal keyboard mode"
+        }
     }
 
     /** Reconnect to the iPhone we paired with before. */
@@ -168,11 +193,16 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
         val h = hid ?: return
         val dev = host ?: return
         try {
-            h.sendReport(dev, REPORT_ID, byteArrayOf(mod.toByte(), 0, key.toByte(), 0, 0, 0, 0, 0))
-            Thread.sleep(25)
-            h.sendReport(dev, REPORT_ID, ByteArray(8))
-            Thread.sleep(25)
-        } catch (_: Exception) {}
+            // In boot mode the iPhone expects plain 8-byte reports with no report ID.
+            val id = if (bootMode) 0 else REPORT_ID
+            val ok = h.sendReport(dev, id, byteArrayOf(mod.toByte(), 0, key.toByte(), 0, 0, 0, 0, 0))
+            Thread.sleep(40)
+            h.sendReport(dev, id, ByteArray(8))
+            Thread.sleep(40)
+            lastInfo = if (ok) "last key sent OK" + (if (bootMode) " (boot mode)" else "") else "last key FAILED to send"
+        } catch (e: Exception) {
+            lastInfo = "sending failed: ${e.message}"
+        }
     }
 
     private fun keyFor(c: Char): Pair<Int, Int>? = when (c) {
