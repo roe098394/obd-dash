@@ -215,6 +215,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     // ---------- OBD callbacks ----------
 
     override fun onStatus(text: String, connected: Boolean) {
+        if (connected && !this.connected) unlockIfTrusted()
         this.connected = connected
         statusText.text = text
         statusText.setTextColor(if (connected) GREEN else GaugeView.GREY)
@@ -264,6 +265,21 @@ class MainActivity : Activity(), ObdConnection.Listener {
         }
         checkWarnings(r)
         shiftBeep(r)
+    }
+
+    /**
+     * Once the dongle is connected, Smart Lock treats the phone as being with a trusted device,
+     * so the lock screen can be dismissed without the code. Huawei blanks mirrored video while
+     * locked, so this is what makes the dash actually show on the radio.
+     */
+    private fun unlockIfTrusted() {
+        if (Build.VERSION.SDK_INT < 26) return
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        if (!km.isKeyguardLocked) return
+        // Give Smart Lock a moment to notice the dongle connection.
+        statusText.postDelayed({
+            try { km.requestDismissKeyguard(this, null) } catch (_: Exception) {}
+        }, 1500)
     }
 
     // ---------- Spoken warnings ----------
