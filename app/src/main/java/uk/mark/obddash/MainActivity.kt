@@ -51,6 +51,19 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private var todayDate = ""
     private var lastSpeedTime = 0L
     private var idleSec = 0.0
+
+    // Throttle sensors never read 0% when shut (the C1 sits around 12%), so we learn the
+    // lowest value seen and count from there.
+    private var throttleMin = 100
+
+    private lateinit var clockText: TextView
+    private val clockHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val clockTick = object : Runnable {
+        override fun run() {
+            clockText.text = SimpleDateFormat("HH:mm", Locale.UK).format(Date())
+            clockHandler.postDelayed(this, 10_000)
+        }
+    }
     private lateinit var updater: Updater
     private var lastSave = 0L
 
@@ -73,6 +86,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         todayDate = prefs.getString("todayDate", "") ?: ""
         todayKm = prefs.getFloat("todayKm", 0f).toDouble()
         idleSec = prefs.getFloat("idleSec", 0f).toDouble()
+        throttleMin = prefs.getInt("throttleMin", 100)
         checkNewDay()
         showToday()
 
@@ -104,6 +118,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     override fun onResume() {
         super.onResume()
+        clockHandler.removeCallbacks(clockTick)
+        clockTick.run()
         hideSystemBars()
         updateVoiceButton()
     }
@@ -114,6 +130,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     override fun onDestroy() {
+        clockHandler.removeCallbacks(clockTick)
         obd?.stop()
         saveToday()
         try { unregisterReceiver(installReceiver) } catch (_: Exception) {}
@@ -189,7 +206,15 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
         setTile(intakeText, r.intakeC?.let { "$it°C" }, warn = false)
         setTile(loadText, r.loadPct?.let { "$it%" }, warn = false)
-        setTile(throttleText, r.throttlePct?.let { "$it%" }, warn = false)
+        val thr = r.throttlePct
+        if (thr != null && thr < throttleMin) {
+            throttleMin = thr
+            prefs.edit().putInt("throttleMin", thr).apply()
+        }
+        setTile(throttleText, thr?.let {
+            val span = (100 - throttleMin).coerceAtLeast(1)
+            "${((it - throttleMin) * 100 / span).coerceIn(0, 100)}%"
+        }, warn = false)
         val v = r.volts
         setTile(voltsText, v?.let { String.format(Locale.UK, "%.1fV", it) }, warn = v != null && v < 11.8f)
 
@@ -530,6 +555,13 @@ class MainActivity : Activity(), ObdConnection.Listener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        clockText = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 30f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(6f), 0, dp(14f), 0)
+        }
+        bar.addView(clockText)
         statusText = TextView(this).apply {
             setTextColor(GaugeView.GREY)
             textSize = 15f

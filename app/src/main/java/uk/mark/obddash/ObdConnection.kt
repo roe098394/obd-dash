@@ -190,7 +190,7 @@ class ObdConnection(
                 r.loadPct = pid(0x04)?.let { it[0] * 100 / 255 }
                 r.throttlePct = pid(0x11)?.let { it[0] * 100 / 255 }
             }
-            if (cycle % 10 == 0) {
+            if (cycle % 2 == 0) {
                 r.volts = Regex("(\\d{1,2}\\.\\d)V").find(clean(cmd("ATRV")))?.groupValues?.get(1)?.toFloatOrNull()
             }
             // Car stopped answering (ECU dropped the session): find the protocol again.
