@@ -240,6 +240,58 @@ class MainActivity : Activity(), ObdConnection.Listener {
             .show()
     }
 
+    // ---------- Setup ----------
+
+    private fun setupMenu() {
+        val auto = prefs.getBoolean(VoiceNoteService.KEY_AUTOSTART, true) && autoStartReady()
+        AlertDialog.Builder(this)
+            .setTitle("Setup")
+            .setItems(arrayOf(
+                "Choose OBD dongle",
+                if (auto) "Auto-start with radio: ON (tap to turn off)" else "Auto-start with radio: OFF (tap to turn on)",
+                "Voice notes",
+            )) { _, i ->
+                when (i) {
+                    0 -> pickDevice()
+                    1 -> toggleAutoStart(!auto)
+                    else -> voiceSettings()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun autoStartReady(): Boolean =
+        Settings.canDrawOverlays(this) && VoiceNoteService.hasAccess(this)
+
+    private fun toggleAutoStart(turnOn: Boolean) {
+        if (!turnOn) {
+            prefs.edit().putBoolean(VoiceNoteService.KEY_AUTOSTART, false).apply()
+            statusText.text = "Auto-start is off"
+            return
+        }
+        prefs.edit().putBoolean(VoiceNoteService.KEY_AUTOSTART, true).apply()
+        if (!VoiceNoteService.hasAccess(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("Auto-start – step 1 of 2")
+                .setMessage("Turn on notification access for C1 Dash on the next screen. This keeps a small part of the app running so it can notice when you plug into the radio.")
+                .setPositiveButton("OK") { _, _ -> startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                .show()
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("Auto-start – step 2 of 2")
+                .setMessage("Turn on \"Display over other apps\" for C1 Dash on the next screen. Android needs this before an app can open itself.")
+                .setPositiveButton("OK") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                }
+                .show()
+            return
+        }
+        statusText.text = "Auto-start is on – the dash opens a few seconds after you plug into the radio"
+    }
+
     // ---------- WhatsApp voice notes ----------
 
     private fun voiceReady(): Boolean {
@@ -468,7 +520,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         bar.addView(button("Reset today") { confirmResetToday() })
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
-        bar.addView(button("Dongle") { pickDevice() })
+        bar.addView(button("Setup") { setupMenu() })
         bar.addView(button("Update") { checkForUpdate(quiet = false) })
         root.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52f)))
 

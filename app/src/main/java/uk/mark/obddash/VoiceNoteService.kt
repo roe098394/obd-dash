@@ -1,12 +1,17 @@
 package uk.mark.obddash
 
 import android.app.Notification
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -35,6 +40,34 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         super.onListenerConnected()
         worker = Executors.newSingleThreadExecutor()
         tts = TextToSpeech(this, this)
+        try { registerReceiver(powerReceiver, IntentFilter(Intent.ACTION_POWER_CONNECTED)) } catch (_: Exception) {}
+    }
+
+    // ---------- auto-start with the car radio ----------
+    // This service stays running in the background (Android keeps notification listeners alive),
+    // so it's also where we notice the phone being plugged into the radio.
+
+    private val main = Handler(Looper.getMainLooper())
+
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!prefs.getBoolean(KEY_AUTOSTART, true)) return
+            // Give the radio's mirroring app a few seconds to start first.
+            main.postDelayed({ if (usbDataConnected()) launchDash() }, 8_000)
+        }
+    }
+
+    /** True when plugged into something with USB data (the radio or a laptop), not a plain charger. */
+    private fun usbDataConnected(): Boolean {
+        val state = registerReceiver(null, IntentFilter("android.hardware.usb.action.USB_STATE"))
+        return state?.getBooleanExtra("connected", false) ?: false
+    }
+
+    private fun launchDash() {
+        try {
+            startActivity(Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        } catch (_: Exception) {}
     }
 
     override fun onInit(status: Int) {
@@ -55,6 +88,8 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
     }
 
     private fun shutdown() {
+        try { unregisterReceiver(powerReceiver) } catch (_: Exception) {}
+        main.removeCallbacksAndMessages(null)
         worker?.shutdownNow()
         worker = null
         tts?.shutdown()
@@ -197,6 +232,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         const val KEY_ON = "voiceOn"
         const val KEY_CHATS = "voiceChats"
         const val KEY_MUTED = "voiceMuted"
+        const val KEY_AUTOSTART = "autoStart"
         private val WHATSAPP = setOf("com.whatsapp", "com.whatsapp.w4b")
 
         fun hasAccess(ctx: Context): Boolean {
