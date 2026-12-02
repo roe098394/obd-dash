@@ -1,0 +1,211 @@
+package uk.mark.obddash
+
+import android.app.Notification
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.os.Environment
+import android.provider.Settings
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/**
+ * Watches WhatsApp notifications. When a voice message arrives it says who it's from,
+ * then plays the voice note file. Notes play one after another, never on top of each other.
+ */
+class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListener {
+
+    private var tts: TextToSpeech? = null
+    @Volatile private var ttsReady = false
+    private var worker: ExecutorService? = null
+    private val played = LinkedHashSet<String>()
+    private val prefs by lazy { getSharedPreferences("dash", Context.MODE_PRIVATE) }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        worker = Executors.newSingleThreadExecutor()
+        tts = TextToSpeech(this, this)
+    }
+
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            tts?.language = Locale.UK
+            ttsReady = true
+        }
+    }
+
+    override fun onListenerDisconnected() {
+        shutdown()
+        super.onListenerDisconnected()
+    }
+
+    override fun onDestroy() {
+        shutdown()
+        super.onDestroy()
+    }
+
+    private fun shutdown() {
+        worker?.shutdownNow()
+        worker = null
+        tts?.shutdown()
+        tts = null
+        ttsReady = false
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (sbn.packageName !in WHATSAPP) return
+        if (!prefs.getBoolean(KEY_ON, true)) return
+        val n = sbn.notification
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
+        val text = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: return
+
+        val kw = voiceKeywordIndex(text)
+        if (kw < 0) return
+
+        // Titles look like "Stretch", "Delivery Drivers" or "Delivery Drivers: Stretch",
+        // sometimes with " (3 messages)" on the end.
+        val cleanTitle = title.replace(Regex("\\s*\\(\\d+ messages?\\)"), "").trim()
+        val chat = cleanTitle.substringBefore(":").trim()
+        val colon = text.indexOf(':')
+        val sender = when {
+            colon in 1 until kw -> text.substring(0, colon).trim()
+            cleanTitle.contains(":") -> cleanTitle.substringAfter(":").trim()
+            else -> chat
+        }
+
+        rememberChat(chat)
+        if (chat in mutedChats(this)) return
+
+        val postedAt = System.currentTimeMillis()
+        worker?.execute { handle(chat, sender, postedAt) }
+    }
+
+    private fun voiceKeywordIndex(text: String): Int {
+        val a = text.indexOf("🎤")
+        if (a >= 0) return a
+        return text.lowercase(Locale.UK).indexOf("voice message")
+    }
+
+    private fun rememberChat(chat: String) {
+        val set = HashSet(prefs.getStringSet(KEY_CHATS, emptySet()) ?: emptySet())
+        if (set.add(chat)) prefs.edit().putStringSet(KEY_CHATS, set).apply()
+    }
+
+    // ---------- playing ----------
+
+    private fun handle(chat: String, sender: String, postedAt: Long) {
+        // WhatsApp shows the notification a moment before the file has downloaded, so wait for it.
+        var file: File? = null
+        val giveUp = System.currentTimeMillis() + 30_000
+        while (file == null && System.currentTimeMillis() < giveUp) {
+            file = newestUnplayed(postedAt - 60_000)
+            if (file == null) {
+                try { Thread.sleep(1000) } catch (_: InterruptedException) { return }
+            }
+        }
+
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(attrs)
+            .build()
+        audio.requestAudioFocus(focus)
+        try {
+            val who = if (sender == chat) sender else "$sender in $chat"
+            if (file == null) {
+                speak("Voice message from $who. It hasn't downloaded yet.")
+                return
+            }
+            remember(file.absolutePath)
+            speak("Voice message from $who")
+            play(file, attrs)
+        } finally {
+            audio.abandonAudioFocusRequest(focus)
+        }
+    }
+
+    private fun remember(path: String) {
+        played.add(path)
+        while (played.size > 100) played.remove(played.first())
+    }
+
+    private fun newestUnplayed(after: Long): File? =
+        voiceNoteDirs()
+            .flatMap { dir -> dir.walkTopDown().maxDepth(2).filter { it.isFile }.toList() }
+            .filter { it.name.endsWith(".opus") && it.length() > 0 }
+            .filter { it.lastModified() >= after && it.absolutePath !in played }
+            .maxByOrNull { it.lastModified() }
+
+    @Suppress("DEPRECATION")
+    private fun voiceNoteDirs(): List<File> {
+        val root = Environment.getExternalStorageDirectory()
+        return listOf(
+            "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes",
+            "WhatsApp/Media/WhatsApp Voice Notes",
+            "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Voice Notes",
+        ).map { File(root, it) }.filter { it.isDirectory }
+    }
+
+    private fun speak(line: String) {
+        val t = tts ?: return
+        if (!ttsReady) return
+        val done = CountDownLatch(1)
+        t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) { done.countDown() }
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) { done.countDown() }
+        })
+        t.speak(line, TextToSpeech.QUEUE_FLUSH, null, "vn")
+        done.await(15, TimeUnit.SECONDS)
+    }
+
+    private fun play(file: File, attrs: AudioAttributes) {
+        val done = CountDownLatch(1)
+        val mp = MediaPlayer()
+        try {
+            mp.setAudioAttributes(attrs)
+            mp.setDataSource(file.absolutePath)
+            mp.setOnCompletionListener { done.countDown() }
+            mp.setOnErrorListener { _, _, _ -> done.countDown(); true }
+            mp.prepare()
+            mp.start()
+            val maxWait = (mp.duration.coerceAtLeast(0) + 5_000).toLong()
+            done.await(maxWait, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+            // Couldn't play this one – carry on with the next.
+        } finally {
+            try { mp.release() } catch (_: Exception) {}
+        }
+    }
+
+    companion object {
+        const val KEY_ON = "voiceOn"
+        const val KEY_CHATS = "voiceChats"
+        const val KEY_MUTED = "voiceMuted"
+        private val WHATSAPP = setOf("com.whatsapp", "com.whatsapp.w4b")
+
+        fun hasAccess(ctx: Context): Boolean {
+            val enabled = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners") ?: ""
+            return enabled.contains(ctx.packageName)
+        }
+
+        fun mutedChats(ctx: Context): Set<String> =
+            ctx.getSharedPreferences("dash", Context.MODE_PRIVATE)
+                .getStringSet(KEY_MUTED, emptySet()) ?: emptySet()
+    }
+}

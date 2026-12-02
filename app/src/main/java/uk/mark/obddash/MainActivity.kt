@@ -41,6 +41,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private lateinit var voltsText: TextView
     private lateinit var todayText: TextView
     private lateinit var statusText: TextView
+    private lateinit var voiceButton: Button
 
     private var obd: ObdConnection? = null
     private var connected = false
@@ -83,6 +84,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 2) {
+            updateVoiceButton()
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) voiceSettings()
+            return
+        }
         if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) startObd()
         else statusText.text = "Bluetooth permission is needed to talk to the dongle"
     }
@@ -90,6 +96,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
+        updateVoiceButton()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -229,6 +236,83 @@ class MainActivity : Activity(), ObdConnection.Listener {
             .setTitle("Clear fault codes?")
             .setMessage("Do this with the ignition on and the engine OFF. It also resets the engine light and some learned values.")
             .setPositiveButton("Clear") { _, _ -> obd?.requestClear() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---------- WhatsApp voice notes ----------
+
+    private fun voiceReady(): Boolean {
+        val storage = Build.VERSION.SDK_INT >= 33 ||
+            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        return storage && VoiceNoteService.hasAccess(this)
+    }
+
+    private fun updateVoiceButton() {
+        val on = prefs.getBoolean(VoiceNoteService.KEY_ON, true)
+        voiceButton.text = if (!voiceReady()) "Voice: setup" else if (on) "Voice: On" else "Voice: Off"
+    }
+
+    private fun voiceSettings() {
+        if (Build.VERSION.SDK_INT < 33 &&
+            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            AlertDialog.Builder(this)
+                .setTitle("Voice notes – step 1 of 2")
+                .setMessage("Allow access to files so the app can find WhatsApp voice notes.")
+                .setPositiveButton("OK") { _, _ ->
+                    requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), 2)
+                }
+                .show()
+            return
+        }
+        if (!VoiceNoteService.hasAccess(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("Voice notes – step 2 of 2")
+                .setMessage("On the next screen, turn on notification access for C1 Dash, then come back.")
+                .setPositiveButton("OK") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }
+                .show()
+            return
+        }
+        val on = prefs.getBoolean(VoiceNoteService.KEY_ON, true)
+        AlertDialog.Builder(this)
+            .setTitle("WhatsApp voice notes")
+            .setItems(arrayOf(
+                if (on) "Turn auto-play OFF" else "Turn auto-play ON",
+                "Choose chats to skip",
+            )) { _, i ->
+                if (i == 0) {
+                    prefs.edit().putBoolean(VoiceNoteService.KEY_ON, !on).apply()
+                    updateVoiceButton()
+                } else {
+                    chooseMutedChats()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun chooseMutedChats() {
+        val chats = (prefs.getStringSet(VoiceNoteService.KEY_CHATS, emptySet()) ?: emptySet()).sorted()
+        if (chats.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setMessage("No chats yet. Once a voice message comes in, its chat will show up here.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        val muted = HashSet(VoiceNoteService.mutedChats(this))
+        val checked = BooleanArray(chats.size) { chats[it] in muted }
+        AlertDialog.Builder(this)
+            .setTitle("Don't play voice notes from:")
+            .setMultiChoiceItems(chats.toTypedArray(), checked) { _, i, isChecked ->
+                if (isChecked) muted.add(chats[i]) else muted.remove(chats[i])
+            }
+            .setPositiveButton("Save") { _, _ ->
+                prefs.edit().putStringSet(VoiceNoteService.KEY_MUTED, muted).apply()
+            }
             .setNegativeButton("Cancel", null)
             .show()
     }
@@ -382,6 +466,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
             }
         })
         bar.addView(button("Reset today") { confirmResetToday() })
+        voiceButton = button("Voice") { voiceSettings() }
+        bar.addView(voiceButton)
         bar.addView(button("Dongle") { pickDevice() })
         bar.addView(button("Update") { checkForUpdate(quiet = false) })
         root.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52f)))
