@@ -140,13 +140,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         clockTick.run()
         hideSystemBars()
         updateVoiceButton()
-        // Huawei sometimes stops the background listener; ask Android to reconnect it.
-        if (VoiceNoteService.hasAccess(this) && !VoiceNoteService.running) {
-            try {
-                android.service.notification.NotificationListenerService.requestRebind(
-                    android.content.ComponentName(this, VoiceNoteService::class.java))
-            } catch (_: Exception) {}
-        }
+        reviveListener()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -505,6 +499,29 @@ class MainActivity : Activity(), ObdConnection.Listener {
             return
         }
         statusText.text = "Auto-start is on – the dash opens a few seconds after you plug into the radio"
+    }
+
+    /**
+     * After an update (or when Huawei kills it) Android often doesn't restart the background
+     * listener even though access is still on. Switching the service off and on again –
+     * the same as toggling notification access by hand – makes Android connect it again.
+     */
+    private fun reviveListener() {
+        if (!VoiceNoteService.hasAccess(this) || VoiceNoteService.running) return
+        val cn = android.content.ComponentName(this, VoiceNoteService::class.java)
+        try {
+            android.service.notification.NotificationListenerService.requestRebind(cn)
+        } catch (_: Exception) {}
+        statusText.postDelayed({
+            if (VoiceNoteService.running) return@postDelayed
+            try {
+                packageManager.setComponentEnabledSetting(cn,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
+                packageManager.setComponentEnabledSetting(cn,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
+                android.service.notification.NotificationListenerService.requestRebind(cn)
+            } catch (_: Exception) {}
+        }, 3000)
     }
 
     // ---------- WhatsApp voice notes ----------
