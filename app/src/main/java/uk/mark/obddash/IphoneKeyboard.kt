@@ -111,6 +111,14 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
         try { h.connect(adapter?.getRemoteDevice(addr)) } catch (_: Exception) {}
     }
 
+    /** Remember this (already paired) iPhone and connect to it as its keyboard. */
+    fun useDevice(address: String) {
+        prefs.edit().putString(KEY_IPHONE, address).apply()
+        host = null
+        val h = hid ?: return
+        try { h.connect(adapter?.getRemoteDevice(address)) } catch (_: Exception) {}
+    }
+
     /** Lets the iPhone find the Huawei as a keyboard for 2 minutes. */
     fun discoverableIntent(): android.content.Intent =
         android.content.Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)

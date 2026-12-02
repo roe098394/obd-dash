@@ -350,16 +350,54 @@ class MainActivity : Activity(), ObdConnection.Listener {
             .show()
     }
 
+    /**
+     * iPhones hide other phones from their Bluetooth list, so pairing has to start from the
+     * Huawei: pair the iPhone in the Huawei's Bluetooth settings, then pick it here and the
+     * dash connects to it as a keyboard.
+     */
+    @SuppressLint("MissingPermission")
     private fun pairIphone() {
         if (!::iphone.isInitialized || !iphone.supported) {
             statusText.text = "This phone can't act as an iPhone keyboard"
             return
         }
-        try { startActivity(iphone.discoverableIntent()) } catch (_: Exception) {}
+        val ad = adapter() ?: return
+        val devices = try { ad.bondedDevices.toList() } catch (e: SecurityException) { emptyList() }
+        val obdAddr = prefs.getString("device", null)
+        val phones = devices.filter { it.address != obdAddr }
+            .sortedByDescending { (it.name ?: "").contains("iPhone", ignoreCase = true) }
+        val steps = "1. On the iPhone, open Settings → Bluetooth and leave it open.\n" +
+            "2. On this phone, open Bluetooth settings, find the iPhone under available devices and tap it.\n" +
+            "3. Accept the pairing on both phones.\n" +
+            "4. Come back here, tap Pair iPhone again and pick the iPhone."
+        if (phones.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Pair the iPhone")
+                .setMessage(steps)
+                .setPositiveButton("Bluetooth settings") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
         AlertDialog.Builder(this)
-            .setTitle("Pair the iPhone")
-            .setMessage("1. Allow this phone to be visible if it asks.\n2. On the iPhone: Settings → Bluetooth.\n3. Under Other Devices, tap this phone (it may show as a keyboard).\n4. Accept the pairing on both phones.\n\nAfter that it reconnects by itself.")
-            .setPositiveButton("OK", null)
+            .setTitle("Which one is your iPhone?")
+            .setItems(phones.map { it.name ?: it.address }.toTypedArray()) { _, i ->
+                iphone.useDevice(phones[i].address)
+                statusText.text = "Connecting to ${phones[i].name ?: "iPhone"}…"
+            }
+            .setNeutralButton("Not listed") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("Pair the iPhone")
+                    .setMessage(steps)
+                    .setPositiveButton("Bluetooth settings") { _, _ ->
+                        startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
