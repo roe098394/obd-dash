@@ -59,6 +59,15 @@ class MainActivity : Activity(), ObdConnection.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Show the dash over the lock screen and switch the screen on, so it comes up in the car
+        // without typing the phone's code. Other apps still need unlocking.
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        }
         buildUi()
 
         todayDate = prefs.getString("todayDate", "") ?: ""
