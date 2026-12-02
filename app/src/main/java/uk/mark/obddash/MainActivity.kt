@@ -140,6 +140,13 @@ class MainActivity : Activity(), ObdConnection.Listener {
         clockTick.run()
         hideSystemBars()
         updateVoiceButton()
+        // Huawei sometimes stops the background listener; ask Android to reconnect it.
+        if (VoiceNoteService.hasAccess(this) && !VoiceNoteService.running) {
+            try {
+                android.service.notification.NotificationListenerService.requestRebind(
+                    android.content.ComponentName(this, VoiceNoteService::class.java))
+            } catch (_: Exception) {}
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

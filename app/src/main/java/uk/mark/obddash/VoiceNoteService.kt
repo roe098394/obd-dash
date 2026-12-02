@@ -38,8 +38,10 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        running = true
         worker = Executors.newSingleThreadExecutor()
         tts = TextToSpeech(this, this)
+        startWatcher()
         try { registerReceiver(powerReceiver, IntentFilter(Intent.ACTION_POWER_CONNECTED)) } catch (_: Exception) {}
     }
 
@@ -93,6 +95,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
     }
 
     override fun onListenerDisconnected() {
+        running = false
         shutdown()
         super.onListenerDisconnected()
     }
@@ -107,6 +110,8 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         main.removeCallbacksAndMessages(null)
         worker?.shutdownNow()
         worker = null
+        watcher?.shutdownNow()
+        watcher = null
         tts?.shutdown()
         tts = null
         ttsReady = false
@@ -114,31 +119,89 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName !in WHATSAPP) return
-        if (!prefs.getBoolean(KEY_ON, true)) return
         val n = sbn.notification
-        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
-        val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
-        val text = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: return
-
-        val kw = voiceKeywordIndex(text)
-        if (kw < 0) return
+        val ex = n.extras
+        val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+        // WhatsApp puts the message text in different places depending on the phone and
+        // whether it's a linked device, so gather all of them.
+        val parts = mutableListOf<String>()
+        ex.getCharSequence(Notification.EXTRA_TEXT)?.let { parts.add(it.toString()) }
+        ex.getCharSequence(Notification.EXTRA_BIG_TEXT)?.let { parts.add(it.toString()) }
+        ex.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.lastOrNull()?.let { parts.add(it.toString()) }
+        @Suppress("DEPRECATION")
+        ex.getParcelableArray(Notification.EXTRA_MESSAGES)?.lastOrNull()?.let { m ->
+            (m as? android.os.Bundle)?.let { bundle ->
+                val sender = bundle.getCharSequence("sender")?.toString()
+                val txt = bundle.getCharSequence("text")?.toString() ?: ""
+                parts.add(if (sender != null) "$sender: $txt" else txt)
+            }
+        }
+        val text = parts.firstOrNull { voiceKeywordIndex(it) >= 0 } ?: parts.firstOrNull() ?: ""
+        val summary = n.flags and Notification.FLAG_GROUP_SUMMARY != 0
+        lastNotice = "${timeNow()}  \"$title\" – \"${text.take(60)}\"" + if (summary) " (summary)" else ""
 
         // Titles look like "Stretch", "Delivery Drivers" or "Delivery Drivers: Stretch",
         // sometimes with " (3 messages)" on the end.
         val cleanTitle = title.replace(Regex("\\s*\\(\\d+ messages?\\)"), "").trim()
-        val chat = cleanTitle.substringBefore(":").trim()
+        val chat = cleanTitle.substringBefore(":").trim().ifEmpty { "WhatsApp" }
+        val kw = voiceKeywordIndex(text)
         val colon = text.indexOf(':')
         val sender = when {
-            colon in 1 until kw -> text.substring(0, colon).trim()
+            kw >= 0 && colon in 1 until kw -> text.substring(0, colon).trim()
             cleanTitle.contains(":") -> cleanTitle.substringAfter(":").trim()
             else -> chat
         }
 
-        rememberChat(chat)
-        if (chat in mutedChats(this)) return
+        // Remember who messaged last, for the folder watcher below.
+        lastWaChat = chat
+        lastWaSender = sender
+        lastWaTime = System.currentTimeMillis()
 
+        if (!prefs.getBoolean(KEY_ON, true)) return
+        if (summary || kw < 0) return
+        rememberChat(chat)
+        if (chat in mutedChats(this)) {
+            lastResult = "${timeNow()}  skipped – $chat is on the skip list"
+            return
+        }
         val postedAt = System.currentTimeMillis()
         worker?.execute { handle(chat, sender, postedAt) }
+    }
+
+    // ---------- folder watcher ----------
+    // Backup in case a notification is worded in a way we don't recognise: every few seconds,
+    // look for a brand-new voice note file. Only plays it if WhatsApp posted a notification in
+    // the last 3 minutes, so notes you send yourself aren't read back to you.
+
+    private var watcher: java.util.concurrent.ScheduledExecutorService? = null
+    @Volatile private var newestSeen = 0L
+    @Volatile private var lastWaTime = 0L
+    @Volatile private var lastWaChat = ""
+    @Volatile private var lastWaSender = ""
+
+    private fun startWatcher() {
+        newestSeen = try { allVoiceFiles().maxOfOrNull { it.lastModified() } ?: 0L } catch (e: Exception) { 0L }
+        watcher = Executors.newSingleThreadScheduledExecutor().also {
+            it.scheduleWithFixedDelay({ checkFolder() }, 5, 4, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun checkFolder() {
+        try {
+            if (!prefs.getBoolean(KEY_ON, true)) return
+            val newest = allVoiceFiles().maxByOrNull { it.lastModified() } ?: return
+            if (newest.lastModified() <= newestSeen) return
+            newestSeen = newest.lastModified()
+            if (newest.absolutePath.contains("/Sent", ignoreCase = true)) return
+            if (System.currentTimeMillis() - lastWaTime > 3 * 60_000) return
+            val chat = lastWaChat
+            val sender = lastWaSender
+            if (chat in mutedChats(this)) return
+            val path = newest.absolutePath
+            worker?.execute {
+                if (path !in played) playFile(File(path), chat, sender)
+            }
+        } catch (_: Exception) {}
     }
 
     private fun voiceKeywordIndex(text: String): Int {
@@ -164,17 +227,33 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
                 try { Thread.sleep(1500) } catch (_: InterruptedException) { return }
             }
         }
-        // Wait until it has finished writing (size stops changing).
-        if (file != null) {
-            var last = -1L
-            for (i in 0 until 10) {
-                val now = file.length()
-                if (now == last) break
-                last = now
-                try { Thread.sleep(500) } catch (_: InterruptedException) { return }
-            }
+        if (file == null) {
+            lastResult = "${timeNow()}  gave up – no new voice note file appeared"
+            speakNow("Voice message from ${if (sender == chat) sender else "$sender in $chat"}. It hasn't downloaded yet.")
+            return
         }
+        if (file.absolutePath in played) return
+        playFile(file, chat, sender)
+    }
 
+    private fun speakNow(line: String) {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val old = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0) } catch (_: Exception) {}
+        speak(line)
+        try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, old, 0) } catch (_: Exception) {}
+    }
+
+    private fun playFile(file: File, chat: String, sender: String) {
+        remember(file.absolutePath)
+        // Wait until it has finished writing (size stops changing).
+        var last = -1L
+        for (i in 0 until 10) {
+            val now = file.length()
+            if (now == last) break
+            last = now
+            try { Thread.sleep(500) } catch (_: InterruptedException) { return }
+        }
         val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -189,13 +268,9 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0) } catch (_: Exception) {}
         try {
             val who = if (sender == chat) sender else "$sender in $chat"
-            if (file == null) {
-                speak("Voice message from $who. It hasn't downloaded yet.")
-                return
-            }
-            remember(file.absolutePath)
             speak("Voice message from $who")
             play(file, attrs)
+            lastResult = "${timeNow()}  played ${file.name} from $who"
         } finally {
             try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, oldVolume, 0) } catch (_: Exception) {}
             audio.abandonAudioFocusRequest(focus)
@@ -289,6 +364,9 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             val root = Environment.getExternalStorageDirectory()
             val sb = StringBuilder()
             sb.append("Notification access: ").append(if (hasAccess(ctx)) "yes" else "NO").append('\n')
+            sb.append("Listening right now: ").append(if (running) "yes" else "NO – Huawei may have stopped it").append('\n')
+            sb.append("Last WhatsApp notification: ").append(lastNotice).append('\n')
+            sb.append("Last voice note: ").append(lastResult).append('\n')
             for (p in listOf("Android/media/com.whatsapp", "WhatsApp")) {
                 val d = File(root, p)
                 val kids = d.list()
@@ -309,6 +387,12 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             }
             return sb.toString()
         }
+
+        @Volatile var lastNotice = "none since the app started"
+        @Volatile var lastResult = "nothing yet"
+        @Volatile var running = false
+
+        private fun timeNow(): String = java.text.SimpleDateFormat("HH:mm:ss", Locale.UK).format(java.util.Date())
 
         fun mutedChats(ctx: Context): Set<String> =
             ctx.getSharedPreferences("dash", Context.MODE_PRIVATE)
