@@ -16,7 +16,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * A glass cylinder of petrol that sloshes about. The level follows the fuel estimate, the
+ * A red jerry can of green petrol that sloshes about. The level follows the fuel estimate, the
  * surface ripples all the time, and speeding up or braking tips the fuel back and forth.
  */
 class FuelTankView(context: Context) : View(context) {
@@ -43,7 +43,7 @@ class FuelTankView(context: Context) : View(context) {
         typeface = Typeface.DEFAULT_BOLD
     }
     private val path = Path()
-    private val oval = RectF()
+    private val body = Path()
 
     /** Feed speed readings in; changes in speed push the fuel around. */
     fun onSpeed(kmh: Int?) {
@@ -79,98 +79,106 @@ class FuelTankView(context: Context) : View(context) {
 
         // Text at the top.
         text.color = Look.TEXT_LABEL
-        text.textSize = h * 0.11f
-        c.drawText("FUEL", w / 2, h * 0.15f, text)
+        text.textSize = h * 0.1f
+        c.drawText("FUEL", w / 2, h * 0.13f, text)
         val m = miles
         val l = litres
         if (m != null && l != null) {
             text.color = if (low) GaugeView.RED else Color.WHITE
-            text.textSize = h * 0.16f
-            c.drawText(String.format(java.util.Locale.UK, "%d mi · %.1f L", m, l), w / 2, h * 0.33f, text)
+            text.textSize = h * 0.15f
+            c.drawText(String.format(java.util.Locale.UK, "%d mi · %.1f L", m, l), w / 2, h * 0.29f, text)
         } else {
             text.color = Look.TEXT_LABEL
             text.textSize = h * 0.12f
-            c.drawText("tap to set", w / 2, h * 0.32f, text)
+            c.drawText("tap to set", w / 2, h * 0.29f, text)
         }
 
-        // Cylinder geometry.
-        val left = w * 0.14f
-        val right = w * 0.86f
-        val cw = right - left
-        val eh = cw * 0.16f                    // height of the top/bottom ellipses
-        val top = h * 0.42f + eh / 2
-        val bottom = h * 0.9f - eh / 2
+        // Jerry can geometry: handle on top, spout at the top-right, body below.
+        val areaT = h * 0.35f
+        val areaB = h * 0.94f
+        val canH = areaB - areaT
+        val canW = min(w * 0.8f, canH * 0.95f)
+        val canL = w / 2 - canW / 2
+        val canR = canL + canW
+        val handleH = canH * 0.2f
+        val bodyT = areaT + handleH
+        val corner = canW * 0.12f
+        val stroke = min(w, h) * 0.022f
+        body.reset()
+        body.addRoundRect(RectF(canL, bodyT, canR, areaB), corner, corner, Path.Direction.CW)
 
-        // Back of the glass.
-        p.shader = LinearGradient(left, 0f, right, 0f,
-            intArrayOf(0x33FFFFFF, 0x0DFFFFFF, 0x22FFFFFF), null, Shader.TileMode.CLAMP)
-        c.drawRect(left, top, right, bottom, p)
-        oval.set(left, bottom - eh / 2, right, bottom + eh / 2)
-        c.drawOval(oval, p)
-        p.shader = null
+        // Faint red tint inside the can so it reads as a red can.
+        p.style = Paint.Style.FILL
+        p.color = 0x33D7261E
+        c.drawPath(body, p)
 
-        // Fuel.
+        // Fuel, clipped to the can.
         val f = fraction
         if (f != null) {
             val target = f.coerceIn(0f, 1f)
             shownLevel = if (shownLevel < 0) target else shownLevel + (target - shownLevel) * min(1f, dt * 3f)
-            val surfaceY = bottom - (bottom - top) * shownLevel
+            val inT = bodyT + stroke
+            val inB = areaB - stroke
+            val surfaceY = inB - (inB - inT) * shownLevel
             val t = now / 1000.0
-            val amp = eh * 0.12f + abs(tiltSpeed) * eh * 0.08f
-            val dark = if (low) 0xFFB82020.toInt() else 0xFFC86A00.toInt()
-            val light = if (low) 0xFFFF7070.toInt() else 0xFFFFC24D.toInt()
+            val amp = canH * 0.025f + abs(tiltSpeed) * canH * 0.02f
+            val light = if (low) 0xFFFFC24D.toInt() else 0xFF7CEB8A.toInt()
+            val dark = if (low) 0xFFC86A00.toInt() else 0xFF1C8A3A.toInt()
 
-            // Body of the liquid down to the bottom curve.
-            p.shader = LinearGradient(left, 0f, right, 0f,
-                intArrayOf(dark, light, dark), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+            val steps = 28
             path.reset()
-            path.moveTo(left, surfaceY)
-            path.lineTo(left, bottom)
-            oval.set(left, bottom - eh / 2, right, bottom + eh / 2)
-            path.arcTo(oval, 180f, -180f)
-            path.lineTo(right, surfaceY)
-            path.close()
-            c.drawPath(path, p)
-
-            // Surface: an ellipse that tips and ripples.
-            val steps = 36
-            path.reset()
+            path.moveTo(canL, areaB)
             for (i in 0..steps) {
-                val ang = Math.PI * 2 * i / steps
-                val x = (w / 2 + cos(ang) * cw / 2).toFloat()
-                val across = (x - w / 2) / cw          // -0.5..0.5
-                val wave = sin(t * 2.6 + i * 0.9).toFloat() * amp
-                val y = (surfaceY + sin(ang) * eh / 2).toFloat() + wave + across * tilt * eh * 2.2f
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                val x = canL + canW * i / steps
+                val across = (i.toFloat() / steps) - 0.5f
+                val wave = sin(t * 2.6 + i * 0.5).toFloat() * amp + sin(t * 1.7 - i * 0.3).toFloat() * amp * 0.5f
+                path.lineTo(x, surfaceY + wave + across * tilt * canH * 0.45f)
             }
+            path.lineTo(canR, areaB)
             path.close()
-            p.shader = LinearGradient(0f, surfaceY - eh / 2, 0f, surfaceY + eh / 2,
-                light, dark, Shader.TileMode.CLAMP)
+            c.save()
+            c.clipPath(body)
+            p.shader = LinearGradient(0f, surfaceY, 0f, inB, light, dark, Shader.TileMode.CLAMP)
             c.drawPath(path, p)
             p.shader = null
-            p.style = Paint.Style.STROKE
-            p.strokeWidth = min(w, h) * 0.012f
-            p.color = 0x88FFFFFF.toInt()
-            c.drawPath(path, p)
-            p.style = Paint.Style.FILL
+            c.restore()
         }
 
-        // Front of the glass: chrome rims and edges, plus a shine strip.
+        // The X pressed into the side.
         p.style = Paint.Style.STROKE
-        p.strokeWidth = min(w, h) * 0.018f
-        p.shader = LinearGradient(left, 0f, right, 0f,
-            intArrayOf(0xFF8F98A3.toInt(), 0xFFE8EEF5.toInt(), 0xFF5D6570.toInt()), null, Shader.TileMode.CLAMP)
-        oval.set(left, top - eh / 2, right, top + eh / 2)
-        c.drawOval(oval, p)
-        oval.set(left, bottom - eh / 2, right, bottom + eh / 2)
-        c.drawArc(oval, 0f, 180f, false, p)
-        c.drawLine(left, top, left, bottom, p)
-        c.drawLine(right, top, right, bottom, p)
-        p.style = Paint.Style.FILL
-        p.shader = LinearGradient(left + cw * 0.12f, 0f, left + cw * 0.24f, 0f,
-            0x00FFFFFF, 0x55FFFFFF, Shader.TileMode.MIRROR)
-        c.drawRect(left + cw * 0.12f, top, left + cw * 0.36f, bottom, p)
+        p.strokeCap = Paint.Cap.ROUND
+        p.strokeWidth = stroke * 0.7f
+        p.color = 0x66FF8A80
+        val xi = canW * 0.2f
+        c.drawLine(canL + xi, bodyT + xi, canR - xi, areaB - xi, p)
+        c.drawLine(canR - xi, bodyT + xi, canL + xi, areaB - xi, p)
+
+        // Red can outline.
+        p.strokeWidth = stroke
+        p.shader = LinearGradient(canL, 0f, canR, 0f,
+            intArrayOf(0xFFB01810.toInt(), 0xFFFF5A4A.toInt(), 0xFF9A140D.toInt()), null, Shader.TileMode.CLAMP)
+        c.drawPath(body, p)
+
+        // Handle: a rounded loop on the top-left.
+        val hl = canL + canW * 0.12f
+        val hr = canL + canW * 0.6f
+        c.drawRoundRect(hl, areaT + stroke / 2, hr, bodyT + stroke, handleH * 0.5f, handleH * 0.5f, p)
         p.shader = null
+
+        // Spout and cap on the top-right.
+        p.style = Paint.Style.FILL
+        p.color = 0xFFD7261E.toInt()
+        val sl = canL + canW * 0.7f
+        val sr = canL + canW * 0.88f
+        path.reset()
+        path.moveTo(sl, bodyT + stroke / 2)
+        path.lineTo(sl + (sr - sl) * 0.2f, areaT + handleH * 0.25f)
+        path.lineTo(sr, areaT + handleH * 0.25f)
+        path.lineTo(sr, bodyT + stroke / 2)
+        path.close()
+        c.drawPath(path, p)
+        p.color = 0xFF2A2F36.toInt()
+        c.drawRoundRect(sl + (sr - sl) * 0.12f, areaT, sr + stroke * 0.3f, areaT + handleH * 0.35f, stroke, stroke, p)
 
         // Keep animating while visible (ripples never fully stop, like a real tank on the move).
         postInvalidateDelayed(33)
