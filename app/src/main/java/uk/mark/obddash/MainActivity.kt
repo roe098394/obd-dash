@@ -262,10 +262,13 @@ class MainActivity : Activity(), ObdConnection.Listener {
         }
 
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        speedGauge = GaugeView(this, "SPEED", "mph", 100f, 71f)
-        rpmGauge = GaugeView(this, "REVS", "rpm", 7000f, 6000f)
+        // Rev counter is the main, biggest dial.
+        rpmGauge = GaugeView(this, "REVS", "×1000 rpm", 7000f, 6000f,
+            minorStep = 500f, majorStep = 1000f, labelDivide = 1000f)
+        speedGauge = GaugeView(this, "SPEED", "mph", 100f, 71f,
+            minorStep = 10f, majorStep = 20f)
+        top.addView(rpmGauge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.4f))
         top.addView(speedGauge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-        top.addView(rpmGauge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
 
         val tiles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val row1 = tileRow(tiles)
