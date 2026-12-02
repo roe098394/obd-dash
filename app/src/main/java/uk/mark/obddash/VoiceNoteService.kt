@@ -140,13 +140,23 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
     // ---------- playing ----------
 
     private fun handle(chat: String, sender: String, postedAt: Long) {
-        // WhatsApp shows the notification a moment before the file has downloaded, so wait for it.
+        // WhatsApp shows the notification before the file has downloaded, so wait for it.
         var file: File? = null
-        val giveUp = System.currentTimeMillis() + 30_000
+        val giveUp = System.currentTimeMillis() + 90_000
         while (file == null && System.currentTimeMillis() < giveUp) {
-            file = newestUnplayed(postedAt - 60_000)
+            file = newestUnplayed(postedAt - 10 * 60_000)
             if (file == null) {
-                try { Thread.sleep(1000) } catch (_: InterruptedException) { return }
+                try { Thread.sleep(1500) } catch (_: InterruptedException) { return }
+            }
+        }
+        // Wait until it has finished writing (size stops changing).
+        if (file != null) {
+            var last = -1L
+            for (i in 0 until 10) {
+                val now = file.length()
+                if (now == last) break
+                last = now
+                try { Thread.sleep(500) } catch (_: InterruptedException) { return }
             }
         }
 
@@ -179,21 +189,9 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
     }
 
     private fun newestUnplayed(after: Long): File? =
-        voiceNoteDirs()
-            .flatMap { dir -> dir.walkTopDown().maxDepth(2).filter { it.isFile }.toList() }
-            .filter { it.name.endsWith(".opus") && it.length() > 0 }
+        allVoiceFiles()
             .filter { it.lastModified() >= after && it.absolutePath !in played }
             .maxByOrNull { it.lastModified() }
-
-    @Suppress("DEPRECATION")
-    private fun voiceNoteDirs(): List<File> {
-        val root = Environment.getExternalStorageDirectory()
-        return listOf(
-            "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes",
-            "WhatsApp/Media/WhatsApp Voice Notes",
-            "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Voice Notes",
-        ).map { File(root, it) }.filter { it.isDirectory }
-    }
 
     private fun speak(line: String) {
         val t = tts ?: return
@@ -238,6 +236,50 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         fun hasAccess(ctx: Context): Boolean {
             val enabled = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners") ?: ""
             return enabled.contains(ctx.packageName)
+        }
+
+        private val AUDIO_EXT = listOf(".opus", ".ogg", ".m4a", ".aac", ".mp3")
+
+        /** Every WhatsApp audio file we can see. */
+        @Suppress("DEPRECATION")
+        fun allVoiceFiles(): List<File> {
+            val root = Environment.getExternalStorageDirectory()
+            return listOf("Android/media/com.whatsapp", "Android/media/com.whatsapp.w4b", "WhatsApp", "WhatsApp Business")
+                .map { File(root, it) }
+                .filter { it.isDirectory }
+                .flatMap { dir ->
+                    dir.walkTopDown().maxDepth(7)
+                        .onEnter { !it.name.startsWith(".") && it.name != "WhatsApp Images" && it.name != "WhatsApp Video" }
+                        .filter { f -> f.isFile && f.length() > 0 && AUDIO_EXT.any { f.name.lowercase(Locale.UK).endsWith(it) } }
+                        .toList()
+                }
+        }
+
+        /** Plain-English report of what the app can see, for the Voice settings check. */
+        @Suppress("DEPRECATION")
+        fun diagnose(ctx: Context): String {
+            val root = Environment.getExternalStorageDirectory()
+            val sb = StringBuilder()
+            sb.append("Notification access: ").append(if (hasAccess(ctx)) "yes" else "NO").append('\n')
+            for (p in listOf("Android/media/com.whatsapp", "WhatsApp")) {
+                val d = File(root, p)
+                val kids = d.list()
+                sb.append("$p: ").append(
+                    when {
+                        !d.exists() -> "not there"
+                        kids == null -> "there but CAN'T READ"
+                        else -> "ok (${kids.size} items)"
+                    }
+                ).append('\n')
+            }
+            val files = try { allVoiceFiles() } catch (e: Exception) { emptyList() }
+            sb.append("Voice/audio files found: ${files.size}\n")
+            val newest = files.maxByOrNull { it.lastModified() }
+            if (newest != null) {
+                val mins = (System.currentTimeMillis() - newest.lastModified()) / 60_000
+                sb.append("Newest: ${newest.name}, $mins min ago\nin ${newest.parent}")
+            }
+            return sb.toString()
         }
 
         fun mutedChats(ctx: Context): Set<String> =

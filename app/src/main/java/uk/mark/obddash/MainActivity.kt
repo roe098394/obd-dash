@@ -334,19 +334,31 @@ class MainActivity : Activity(), ObdConnection.Listener {
             .setItems(arrayOf(
                 if (on) "Turn auto-play OFF" else "Turn auto-play ON",
                 "Choose chats to skip",
+                "Check it can find voice notes",
             )) { _, i ->
-                if (i == 0) {
-                    prefs.edit().putBoolean(VoiceNoteService.KEY_ON, !on).apply()
-                    updateVoiceButton()
-                } else {
-                    chooseMutedChats()
+                when (i) {
+                    0 -> {
+                        prefs.edit().putBoolean(VoiceNoteService.KEY_ON, !on).apply()
+                        updateVoiceButton()
+                    }
+                    1 -> chooseMutedChats()
+                    else -> showVoiceCheck()
                 }
             }
             .setNegativeButton("Close", null)
             .show()
     }
 
+    private fun showVoiceCheck() {
+        AlertDialog.Builder(this)
+            .setTitle("Voice notes check")
+            .setMessage(VoiceNoteService.diagnose(this))
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
     private fun chooseMutedChats() {
+
         val chats = (prefs.getStringSet(VoiceNoteService.KEY_CHATS, emptySet()) ?: emptySet()).sorted()
         if (chats.isEmpty()) {
             AlertDialog.Builder(this)
