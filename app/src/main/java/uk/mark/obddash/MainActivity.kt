@@ -273,14 +273,32 @@ class MainActivity : Activity(), ObdConnection.Listener {
      * so the lock screen can be dismissed without the code. Huawei blanks mirrored video while
      * locked, so this is what makes the dash actually show on the radio.
      */
+    private var unlockTries = 0
+    private val unlockTick = object : Runnable {
+        override fun run() {
+            if (Build.VERSION.SDK_INT < 26) return
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+            if (!km.isKeyguardLocked) return            // unlocked – done
+            if (!km.isDeviceLocked) {
+                // Smart Lock trusts the dongle: the lock screen can go without the code.
+                try { km.requestDismissKeyguard(this@MainActivity, null) } catch (_: Exception) {}
+            } else if (unlockTries == 6) {
+                statusText.text = "Phone still locked – Smart Lock isn't trusting the dongle yet"
+            }
+            if (++unlockTries < 20) statusText.postDelayed(this, 3000)  // keep trying for a minute
+        }
+    }
+
+    /**
+     * Once the dongle is connected, Smart Lock treats the phone as being with a trusted device,
+     * so the lock screen can be dismissed without the code. Huawei blanks mirrored video while
+     * locked, so this is what makes the dash actually show on the radio. Smart Lock can take a
+     * little while to notice the dongle, so keep trying for about a minute.
+     */
     private fun unlockIfTrusted() {
-        if (Build.VERSION.SDK_INT < 26) return
-        val km = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
-        if (!km.isKeyguardLocked) return
-        // Give Smart Lock a moment to notice the dongle connection.
-        statusText.postDelayed({
-            try { km.requestDismissKeyguard(this, null) } catch (_: Exception) {}
-        }, 1500)
+        statusText.removeCallbacks(unlockTick)
+        unlockTries = 0
+        statusText.postDelayed(unlockTick, 1500)
     }
 
     // ---------- Spoken warnings ----------
