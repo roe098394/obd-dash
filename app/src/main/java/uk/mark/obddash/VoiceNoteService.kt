@@ -169,6 +169,9 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             .setAudioAttributes(attrs)
             .build()
         audio.requestAudioFocus(focus)
+        // Turn the phone's media volume right up while the note plays, then put it back.
+        val oldVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0) } catch (_: Exception) {}
         try {
             val who = if (sender == chat) sender else "$sender in $chat"
             if (file == null) {
@@ -179,6 +182,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             speak("Voice message from $who")
             play(file, attrs)
         } finally {
+            try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, oldVolume, 0) } catch (_: Exception) {}
             audio.abandonAudioFocusRequest(focus)
         }
     }
@@ -208,6 +212,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
     }
 
     private fun play(file: File, attrs: AudioAttributes) {
+        var enhancer: android.media.audiofx.LoudnessEnhancer? = null
         val done = CountDownLatch(1)
         val mp = MediaPlayer()
         try {
@@ -216,12 +221,20 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             mp.setOnCompletionListener { done.countDown() }
             mp.setOnErrorListener { _, _, _ -> done.countDown(); true }
             mp.prepare()
+            // Voice notes are often recorded quietly, so boost them on top of full volume.
+            try {
+                enhancer = android.media.audiofx.LoudnessEnhancer(mp.audioSessionId).apply {
+                    setTargetGain(1200) // +12 dB
+                    enabled = true
+                }
+            } catch (_: Exception) {}
             mp.start()
             val maxWait = (mp.duration.coerceAtLeast(0) + 5_000).toLong()
             done.await(maxWait, TimeUnit.MILLISECONDS)
         } catch (_: Exception) {
             // Couldn't play this one – carry on with the next.
         } finally {
+            try { enhancer?.release() } catch (_: Exception) {}
             try { mp.release() } catch (_: Exception) {}
         }
     }
