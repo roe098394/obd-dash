@@ -24,6 +24,8 @@ class ObdConnection(
         fun onReading(r: Reading)
         fun onCodes(codes: List<String>)
         fun onCleared(ok: Boolean)
+        /** Fault codes read automatically once the car first answers on each connection. */
+        fun onAutoCodes(codes: List<String>)
     }
 
     data class Reading(
@@ -46,6 +48,7 @@ class ObdConnection(
     private var isCan = false
     private var silentReplies = 0
     private var noDataCycles = 0
+    private var autoChecked = false
     private var supported: Set<Int>? = null
     private val main = Handler(Looper.getMainLooper())
 
@@ -83,6 +86,7 @@ class ObdConnection(
 
                 val s = connectSocket(dev)
                 silentReplies = 0
+                autoChecked = false
                 inp = s.inputStream
                 out = s.outputStream
 
@@ -184,11 +188,17 @@ class ObdConnection(
 
             r.speedKmh = pid(0x0D)?.let { it[0] }
             r.rpm = pid(0x0C)?.let { if (it.size >= 2) (it[0] * 256 + it[1]) / 4 else null }
+            // Load is used for the fuel estimate, so read it often.
+            if (cycle % 2 == 1) r.loadPct = pid(0x04)?.let { it[0] * 100 / 255 }
             if (cycle % 5 == 0) {
                 r.coolantC = pid(0x05)?.let { it[0] - 40 }
-                r.intakeC = pid(0x0F)?.let { it[0] - 40 }
-                r.loadPct = pid(0x04)?.let { it[0] * 100 / 255 }
                 r.throttlePct = pid(0x11)?.let { it[0] * 100 / 255 }
+            }
+            // Once per connection, as soon as the car is answering, check for fault codes.
+            if (!autoChecked && r.rpm != null) {
+                autoChecked = true
+                val codes = readCodes()
+                post { listener.onAutoCodes(codes) }
             }
             if (cycle % 2 == 0) {
                 r.volts = Regex("(\\d{1,2}\\.\\d)V").find(clean(cmd("ATRV")))?.groupValues?.get(1)?.toFloatOrNull()

@@ -35,7 +35,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private lateinit var tempGauge: GaugeView
     private lateinit var rpmGauge: GaugeView
     private lateinit var idleText: TextView
-    private lateinit var intakeText: TextView
+    private lateinit var fuelText: TextView
     private lateinit var loadText: TextView
     private lateinit var throttleText: TextView
     private lateinit var voltsText: TextView
@@ -55,6 +55,16 @@ class MainActivity : Activity(), ObdConnection.Listener {
     // Throttle sensors never read 0% when shut (the C1 sits around 12%), so we learn the
     // lowest value seen and count from there.
     private var throttleMin = 100
+
+    private lateinit var fuel: FuelTracker
+    private var tts: android.speech.tts.TextToSpeech? = null
+    private var ttsReady = false
+    private val lastSaid = HashMap<String, Long>()
+    private var lastRpm = 0
+    private var lastBeep = 0L
+    private val beeper by lazy {
+        try { android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 90) } catch (e: Exception) { null }
+    }
 
     private lateinit var clockText: TextView
     private val clockHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -87,6 +97,14 @@ class MainActivity : Activity(), ObdConnection.Listener {
         todayKm = prefs.getFloat("todayKm", 0f).toDouble()
         idleSec = prefs.getFloat("idleSec", 0f).toDouble()
         throttleMin = prefs.getInt("throttleMin", 100)
+        fuel = FuelTracker(prefs)
+        showFuel()
+        tts = android.speech.tts.TextToSpeech(this) { status ->
+            if (status == android.speech.tts.TextToSpeech.SUCCESS) {
+                tts?.language = Locale.UK
+                ttsReady = true
+            }
+        }
         checkNewDay()
         showToday()
 
@@ -130,6 +148,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     override fun onDestroy() {
+        if (::fuel.isInitialized) fuel.save()
+        tts?.shutdown()
         clockHandler.removeCallbacks(clockTick)
         obd?.stop()
         saveToday()
@@ -204,7 +224,6 @@ class MainActivity : Activity(), ObdConnection.Listener {
         tempGauge.value = r.coolantC?.toFloat()
         rpmGauge.value = r.rpm?.toFloat()
 
-        setTile(intakeText, r.intakeC?.let { "$it°C" }, warn = false)
         setTile(loadText, r.loadPct?.let { "$it%" }, warn = false)
         val thr = r.throttlePct
         if (thr != null && thr < throttleMin) {
@@ -227,6 +246,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 val hours = (now - lastSpeedTime) / 3_600_000.0
                 if (hours > 0 && hours < 30.0 / 3600) {
                     todayKm += sp * hours
+                    fuel.tick(r.rpm, r.loadPct, sp, hours)
                     // Engine running but not moving = idling.
                     if (sp == 0 && (r.rpm ?: 0) > 300) idleSec += hours * 3600
                 }
@@ -236,10 +256,138 @@ class MainActivity : Activity(), ObdConnection.Listener {
             lastSpeedTime = 0L
         }
         showToday()
+        showFuel()
         if (now - lastSave > 10_000) {
             saveToday()
+            fuel.save()
             lastSave = now
         }
+        checkWarnings(r)
+        shiftBeep(r)
+    }
+
+    // ---------- Spoken warnings ----------
+
+    /** Says a warning out loud, but not the same one again within [gapMs]. */
+    private fun warn(key: String, line: String, gapMs: Long) {
+        val now = SystemClock.elapsedRealtime()
+        val last = lastSaid[key]
+        if (last != null && now - last < gapMs) return
+        lastSaid[key] = now
+        statusText.text = line
+        if (ttsReady) tts?.speak(line, android.speech.tts.TextToSpeech.QUEUE_ADD, null, key)
+    }
+
+    private fun checkWarnings(r: ObdConnection.Reading) {
+        val running = (r.rpm ?: 0) > 500
+        val c = r.coolantC
+        if (c != null && c >= 105) warn("hot", "Warning, engine getting hot, $c degrees", 5 * 60_000)
+        val v = r.volts
+        if (running && v != null && v < 12.8f) warn("charge", "Battery not charging. Check the alternator", 10 * 60_000)
+        val miles = fuel.milesLeft
+        if (miles != null && miles < 25) warn("fuel", "Fuel low, about ${miles.toInt()} miles left", 15 * 60_000)
+    }
+
+    override fun onAutoCodes(codes: List<String>) {
+        val known = prefs.getStringSet("knownCodes", emptySet()) ?: emptySet()
+        val fresh = codes.filter { it !in known }
+        prefs.edit().putStringSet("knownCodes", codes.toSet()).apply()
+        if (fresh.isNotEmpty()) {
+            val spoken = fresh.joinToString(", ") { it.toCharArray().joinToString(" ") }
+            warn("codes", "New fault code: $spoken. Tap Faults for details", 0)
+        }
+    }
+
+    // ---------- Shift beep ----------
+
+    private fun shiftBeep(r: ObdConnection.Reading) {
+        val rpm = r.rpm ?: return
+        val at = prefs.getInt("shiftRpm", 3000)
+        val now = SystemClock.elapsedRealtime()
+        if (at > 0 && lastRpm < at && rpm >= at && (r.speedKmh ?: 0) > 5 && now - lastBeep > 3000) {
+            lastBeep = now
+            beeper?.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 150)
+        }
+        lastRpm = rpm
+    }
+
+    private fun chooseShiftRpm() {
+        val options = intArrayOf(0, 2500, 2750, 3000, 3250, 3500, 4000)
+        val names = options.map { if (it == 0) "Off" else "$it rpm" }.toTypedArray()
+        val current = options.indexOf(prefs.getInt("shiftRpm", 3000)).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Beep to change up at")
+            .setSingleChoiceItems(names, current) { d, i ->
+                prefs.edit().putInt("shiftRpm", options[i]).apply()
+                d.dismiss()
+            }
+            .show()
+    }
+
+    // ---------- Fuel ----------
+
+    private fun showFuel() {
+        val l = fuel.litres
+        val m = fuel.milesLeft
+        if (l == null || m == null) {
+            fuelText.textSize = 20f
+            fuelText.text = "tap to set"
+            fuelText.setTextColor(GaugeView.GREY)
+        } else {
+            fuelText.textSize = 24f
+            fuelText.text = String.format(Locale.UK, "%d mi\n%.1f L", m.toInt(), l)
+            fuelText.setTextColor(if (m < 25) GaugeView.RED else Color.WHITE)
+        }
+    }
+
+    private fun fuelMenu() {
+        AlertDialog.Builder(this)
+            .setTitle("Fuel")
+            .setMessage(String.format(Locale.UK, "Averaging %.0f mpg.\nFirst time: tap \"Fuel light just came on\" when it lights, then add fuel as normal. It gets more accurate each time the light comes on.", fuel.mpg))
+            .setPositiveButton("I've added fuel") { _, _ -> addFuelDialog() }
+            .setNeutralButton("Fuel light just came on") { _, _ ->
+                fuel.fuelLightOn()
+                showFuel()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun addFuelDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20f), dp(8f), dp(20f), 0)
+        }
+        val pounds = android.widget.EditText(this).apply {
+            hint = "Amount (£)"
+            setText("10")
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        val price = android.widget.EditText(this).apply {
+            hint = "Price (pence per litre)"
+            setText(String.format(Locale.UK, "%.1f", fuel.lastPricePence))
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        box.addView(TextView(this).apply { text = "Amount (£)" })
+        box.addView(pounds)
+        box.addView(TextView(this).apply { text = "Price (pence per litre)" })
+        box.addView(price)
+        AlertDialog.Builder(this)
+            .setTitle("Add fuel")
+            .setView(box)
+            .setPositiveButton("Add") { _, _ ->
+                val p = pounds.text.toString().toDoubleOrNull()
+                val ppl = price.text.toString().toFloatOrNull()
+                if (p != null && p > 0 && ppl != null && ppl > 50) {
+                    fuel.addFuel(p, ppl)
+                    lastSaid.remove("fuel")
+                    showFuel()
+                } else {
+                    statusText.text = "Couldn't read those numbers"
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     override fun onCodes(codes: List<String>) {
@@ -284,12 +432,16 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 "Choose OBD dongle",
                 if (auto) "Auto-start with radio: ON (tap to turn off)" else "Auto-start with radio: OFF (tap to turn on)",
                 "Voice notes",
+                "Shift beep: " + prefs.getInt("shiftRpm", 3000).let { if (it == 0) "off" else "$it rpm" },
+                "Check for app update",
                 "Dongle log (for fixing problems)",
             )) { _, i ->
                 when (i) {
                     0 -> pickDevice()
                     1 -> toggleAutoStart(!auto)
                     2 -> voiceSettings()
+                    3 -> chooseShiftRpm()
+                    4 -> checkForUpdate(quiet = false)
                     else -> AlertDialog.Builder(this)
                         .setTitle("Dongle log")
                         .setMessage(ObdConnection.log())
@@ -544,7 +696,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
         todayText = tile(row1, "TODAY")
         voltsText = tile(row1, "BATTERY")
         idleText = tile(row2, "IDLE TODAY")
-        intakeText = tile(row2, "AIR IN")
+        fuelText = tile(row2, "FUEL")
+        (fuelText.parent as View).setOnClickListener { fuelMenu() }
         loadText = tile(row3, "LOAD")
         throttleText = tile(row3, "THROTTLE")
         top.addView(tiles, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.1f))
@@ -580,7 +733,6 @@ class MainActivity : Activity(), ObdConnection.Listener {
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
         bar.addView(button("Setup") { setupMenu() })
-        bar.addView(button("Update") { checkForUpdate(quiet = false) })
         root.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52f)))
 
         setContentView(root)
