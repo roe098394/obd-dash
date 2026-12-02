@@ -336,10 +336,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     private fun iphoneSetup() {
         val works = ::iphone.isInitialized && iphone.supported
+        if (works) iphone.ensureRegistered()
         val state = when {
             !works -> "Not supported on this phone, sorry – Huawei has left the keyboard feature out."
             iphone.connected -> "iPhone is connected. ✔"
-            else -> "iPhone not connected yet."
+            !iphone.registered -> "Not ready as a keyboard yet – if another keyboard app is open, force-stop it, then try again."
+            else -> "Ready as a keyboard. iPhone not connected yet."
         }
         AlertDialog.Builder(this)
             .setTitle("iPhone buttons")

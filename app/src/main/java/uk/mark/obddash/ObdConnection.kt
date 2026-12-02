@@ -82,7 +82,6 @@ class ObdConnection(
             try {
                 post { listener.onStatus("Connecting to dongle…", false) }
                 val dev = adapter.getRemoteDevice(address)
-                try { adapter.cancelDiscovery() } catch (_: Exception) {}
 
                 val s = connectSocket(dev)
                 silentReplies = 0

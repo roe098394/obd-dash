@@ -69,8 +69,14 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
         host = null
     }
 
+    /** Try again to become the keyboard, e.g. after another keyboard app has let go. */
+    fun ensureRegistered() {
+        if (hid != null && !registered) register()
+    }
+
     private fun register() {
         val h = hid ?: return
+        try { h.unregisterApp() } catch (_: Exception) {}
         val sdp = BluetoothHidDeviceAppSdpSettings(
             "C1 Dash Remote", "Buttons for iPhone", "C1 Dash",
             BluetoothHidDevice.SUBCLASS1_KEYBOARD, DESCRIPTOR
@@ -86,7 +92,11 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
     private val callback = object : BluetoothHidDevice.Callback() {
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, reg: Boolean) {
             registered = reg
-            if (reg) connectSaved()
+            if (reg) {
+                connectSaved()
+            } else {
+                status("Couldn't become the iPhone's keyboard – close any other keyboard app and try again")
+            }
         }
 
         override fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
@@ -115,6 +125,11 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
     fun useDevice(address: String) {
         prefs.edit().putString(KEY_IPHONE, address).apply()
         host = null
+        if (!registered) {
+            // Connect as soon as registration succeeds (onAppStatusChanged → connectSaved).
+            ensureRegistered()
+            return
+        }
         val h = hid ?: return
         try { h.connect(adapter?.getRemoteDevice(address)) } catch (_: Exception) {}
     }
