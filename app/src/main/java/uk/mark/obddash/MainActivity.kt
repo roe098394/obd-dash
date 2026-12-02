@@ -35,7 +35,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private lateinit var tempGauge: GaugeView
     private lateinit var rpmGauge: GaugeView
     private lateinit var idleText: TextView
-    private lateinit var fuelText: TextView
+    private lateinit var fuelTank: FuelTankView
     private lateinit var loadText: TextView
     private lateinit var throttleText: TextView
     private lateinit var voltsText: TextView
@@ -224,6 +224,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     override fun onReading(r: ObdConnection.Reading) {
         tempGauge.value = r.coolantC?.toFloat()
+        fuelTank.onSpeed(r.speedKmh)
         rpmGauge.value = r.rpm?.toFloat()
 
         setTile(loadText, r.loadPct?.let { "$it%" }, warn = false)
@@ -364,15 +365,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private fun showFuel() {
         val l = fuel.litres
         val m = fuel.milesLeft
-        if (l == null || m == null) {
-            fuelText.textSize = 20f
-            fuelText.text = "tap to set"
-            fuelText.setTextColor(GaugeView.GREY)
-        } else {
-            fuelText.textSize = 24f
-            fuelText.text = String.format(Locale.UK, "%d mi\n%.1f L", m.toInt(), l)
-            fuelText.setTextColor(if (m < 25) GaugeView.RED else Color.WHITE)
-        }
+        fuelTank.litres = l?.toFloat()
+        fuelTank.miles = m?.toInt()
+        fuelTank.low = m != null && m < 25
+        fuelTank.fraction = l?.let { (it / FuelTracker.TANK_LITRES).toFloat() }
     }
 
     private fun fuelMenu() {
@@ -415,6 +411,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 val ppl = price.text.toString().toFloatOrNull()
                 if (p != null && p > 0 && ppl != null && ppl > 50) {
                     fuel.addFuel(p, ppl)
+                    fuelTank.splash()
                     lastSaid.remove("fuel")
                     showFuel()
                 } else {
@@ -754,8 +751,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
         todayText = tile(row1, "TODAY")
         voltsText = tile(row1, "BATTERY")
         idleText = tile(row2, "IDLE TODAY")
-        fuelText = tile(row2, "FUEL")
-        (fuelText.parent as View).setOnClickListener { fuelMenu() }
+        fuelTank = FuelTankView(this).apply { setOnClickListener { fuelMenu() } }
+        row2.addView(fuelTank, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+            setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
+        })
         loadText = tile(row3, "LOAD")
         throttleText = tile(row3, "THROTTLE")
         top.addView(tiles, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.1f))
