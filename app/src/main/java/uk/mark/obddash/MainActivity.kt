@@ -37,7 +37,19 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private lateinit var idleText: TextView
     private lateinit var fuelTank: FuelTankView
     private lateinit var loadText: TextView
-    private lateinit var throttleText: TextView
+    private lateinit var timerText: TextView
+    private lateinit var timerLabel: TextView
+
+    // Stopwatch: running since timerStart (elapsedRealtime), plus time banked from earlier runs.
+    private var timerStart = 0L
+    private var timerBanked = 0L
+    private val timerRunning get() = timerStart != 0L
+    private val timerTick = object : Runnable {
+        override fun run() {
+            showTimer()
+            if (timerRunning) timerText.postDelayed(this, 500)
+        }
+    }
     private lateinit var voltsText: TextView
     private lateinit var todayText: TextView
     private lateinit var statusText: TextView
@@ -239,15 +251,6 @@ class MainActivity : Activity(), ObdConnection.Listener {
         rpmGauge.value = r.rpm?.toFloat()
 
         setTile(loadText, r.loadPct?.let { "$it%" }, warn = false)
-        val thr = r.throttlePct
-        if (thr != null && thr < throttleMin) {
-            throttleMin = thr
-            prefs.edit().putInt("throttleMin", thr).apply()
-        }
-        setTile(throttleText, thr?.let {
-            val span = (100 - throttleMin).coerceAtLeast(1)
-            "${((it - throttleMin) * 100 / span).coerceIn(0, 100)}%"
-        }, warn = false)
         val v = r.volts
         setTile(voltsText, v?.let { String.format(Locale.UK, "%.1fV", it) }, warn = v != null && v < 11.8f)
 
@@ -387,6 +390,52 @@ class MainActivity : Activity(), ObdConnection.Listener {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    // ---------- Stopwatch ----------
+
+    private fun timerMs(): Long =
+        timerBanked + if (timerRunning) SystemClock.elapsedRealtime() - timerStart else 0L
+
+    private fun showTimer() {
+        val secs = timerMs() / 1000
+        timerText.text = if (secs >= 3600)
+            String.format(Locale.UK, "%d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60)
+        else
+            String.format(Locale.UK, "%d:%02d", secs / 60, secs % 60)
+        timerText.setTextColor(if (timerRunning) Look.GREEN else Color.WHITE)
+        timerLabel.text = when {
+            timerRunning -> "TIMER  ●"
+            timerBanked > 0 -> "TIMER (paused)"
+            else -> "TIMER"
+        }
+    }
+
+    private fun saveTimer() {
+        prefs.edit().putLong("timerStart", timerStart).putLong("timerBanked", timerBanked).apply()
+    }
+
+    /** Tap: start, or stop (keeping the time). */
+    private fun toggleTimer() {
+        if (timerRunning) {
+            timerBanked += SystemClock.elapsedRealtime() - timerStart
+            timerStart = 0L
+        } else {
+            timerStart = SystemClock.elapsedRealtime()
+            timerText.removeCallbacks(timerTick)
+            timerText.post(timerTick)
+        }
+        saveTimer()
+        showTimer()
+    }
+
+    /** Hold: back to 0:00. */
+    private fun resetTimer() {
+        timerStart = 0L
+        timerBanked = 0L
+        saveTimer()
+        showTimer()
+        statusText.text = "Timer reset"
     }
 
     // ---------- Spoken warnings ----------
@@ -847,7 +896,18 @@ class MainActivity : Activity(), ObdConnection.Listener {
             setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
         })
         loadText = tile(row3, "LOAD")
-        throttleText = tile(row3, "THROTTLE")
+        timerText = tile(row3, "TIMER")
+        timerLabel = (timerText.parent as LinearLayout).getChildAt(0) as TextView
+        (timerText.parent as View).apply {
+            setOnClickListener { toggleTimer() }
+            setOnLongClickListener { resetTimer(); true }
+        }
+        timerStart = prefs.getLong("timerStart", 0L)
+        timerBanked = prefs.getLong("timerBanked", 0L)
+        // The phone may have restarted since; elapsedRealtime resets then, so drop a stale start.
+        if (timerStart > SystemClock.elapsedRealtime()) timerStart = 0L
+        showTimer()
+        if (timerRunning) timerText.post(timerTick)
         top.addView(tiles, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.1f))
 
         root.addView(top, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
