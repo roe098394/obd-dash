@@ -1,1 +1,11 @@
-# obd-dash
+# C1 Dash (obd-dash)
+
+Android dashboard for the 2007 Citroën C1, built for the Huawei P30 Pro mirrored onto the car's radio.
+
+- Connects to a Bluetooth ELM327 dongle (pair it first, usually PIN 1234 or 0000).
+- Shows speed (mph), revs, coolant, intake air, engine load, throttle and battery voltage.
+- Today's miles, worked out from speed, resets itself at midnight (or with **Reset today**).
+- **Faults** reads stored fault codes and can clear them (ignition on, engine off).
+- Landscape, full screen, keeps the screen awake, reconnects on its own.
+
+Every push to `main` builds an APK through GitHub Actions and publishes it as a release.

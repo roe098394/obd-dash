@@ -1,0 +1,378 @@
+package uk.mark.obddash
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class MainActivity : Activity(), ObdConnection.Listener {
+
+    private lateinit var speedGauge: GaugeView
+    private lateinit var rpmGauge: GaugeView
+    private lateinit var coolantText: TextView
+    private lateinit var intakeText: TextView
+    private lateinit var loadText: TextView
+    private lateinit var throttleText: TextView
+    private lateinit var voltsText: TextView
+    private lateinit var todayText: TextView
+    private lateinit var statusText: TextView
+
+    private var obd: ObdConnection? = null
+    private var connected = false
+
+    // Today's mileage, worked out from speed × time.
+    private var todayKm = 0.0
+    private var todayDate = ""
+    private var lastSpeedTime = 0L
+    private var lastSave = 0L
+
+    private val prefs by lazy { getSharedPreferences("dash", Context.MODE_PRIVATE) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        buildUi()
+
+        todayDate = prefs.getString("todayDate", "") ?: ""
+        todayKm = prefs.getFloat("todayKm", 0f).toDouble()
+        checkNewDay()
+        showToday()
+
+        if (Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
+        } else {
+            startObd()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) startObd()
+        else statusText.text = "Bluetooth permission is needed to talk to the dongle"
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    override fun onDestroy() {
+        obd?.stop()
+        saveToday()
+        super.onDestroy()
+    }
+
+    // ---------- Bluetooth ----------
+
+    private fun adapter(): BluetoothAdapter? =
+        (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+
+    private fun startObd() {
+        val ad = adapter()
+        if (ad == null) {
+            statusText.text = "This phone has no Bluetooth"
+            return
+        }
+        if (!ad.isEnabled) {
+            statusText.text = "Bluetooth is off – turn it on, then tap Dongle"
+            return
+        }
+        val addr = prefs.getString("device", null)
+        if (addr == null) {
+            pickDevice()
+            return
+        }
+        obd?.stop()
+        obd = ObdConnection(ad, addr, this).also { it.start() }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun pickDevice() {
+        val ad = adapter() ?: return
+        val devices = try { ad.bondedDevices.toList() } catch (e: SecurityException) { emptyList() }
+        if (devices.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("No paired dongle")
+                .setMessage("Plug the ELM327 into the car, turn the ignition on, then pair it in Bluetooth settings (it's usually called OBDII, PIN 1234 or 0000). Then come back and tap Dongle.")
+                .setPositiveButton("Bluetooth settings") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        // Put anything that looks like an OBD dongle at the top.
+        val sorted = devices.sortedByDescending {
+            val n = (it.name ?: "").uppercase()
+            n.contains("OBD") || n.contains("ELM") || n.contains("V-LINK")
+        }
+        val names = sorted.map { "${it.name ?: "Unknown"}  (${it.address})" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Which one is the OBD dongle?")
+            .setItems(names) { _, i ->
+                prefs.edit().putString("device", sorted[i].address).apply()
+                startObd()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---------- OBD callbacks ----------
+
+    override fun onStatus(text: String, connected: Boolean) {
+        this.connected = connected
+        statusText.text = text
+        statusText.setTextColor(if (connected) GREEN else GaugeView.GREY)
+    }
+
+    override fun onReading(r: ObdConnection.Reading) {
+        speedGauge.value = r.speedKmh?.let { (it * KM_TO_MI).toFloat() }
+        rpmGauge.value = r.rpm?.toFloat()
+
+        setTile(coolantText, r.coolantC?.let { "$it°C" }, warn = (r.coolantC ?: 0) >= 105)
+        setTile(intakeText, r.intakeC?.let { "$it°C" }, warn = false)
+        setTile(loadText, r.loadPct?.let { "$it%" }, warn = false)
+        setTile(throttleText, r.throttlePct?.let { "$it%" }, warn = false)
+        val v = r.volts
+        setTile(voltsText, v?.let { String.format(Locale.UK, "%.1fV", it) }, warn = v != null && v < 11.8f)
+
+        // Add up distance from speed. Gaps over ~30 s (dropouts) are ignored.
+        checkNewDay()
+        val now = SystemClock.elapsedRealtime()
+        val sp = r.speedKmh
+        if (sp != null) {
+            if (lastSpeedTime != 0L) {
+                val hours = (now - lastSpeedTime) / 3_600_000.0
+                if (hours > 0 && hours < 30.0 / 3600) todayKm += sp * hours
+            }
+            lastSpeedTime = now
+        } else {
+            lastSpeedTime = 0L
+        }
+        showToday()
+        if (now - lastSave > 10_000) {
+            saveToday()
+            lastSave = now
+        }
+    }
+
+    override fun onCodes(codes: List<String>) {
+        val b = AlertDialog.Builder(this).setTitle("Fault codes")
+        if (codes.isEmpty()) {
+            b.setMessage("No fault codes stored. 👍")
+        } else {
+            b.setMessage(codes.joinToString("\n") { "•  $it" } +
+                "\n\nLook a code up online with \"Citroen C1\" after it for what it means.")
+            b.setNeutralButton("Clear codes") { _, _ -> confirmClear() }
+        }
+        b.setPositiveButton("OK", null).show()
+    }
+
+    override fun onCleared(ok: Boolean) {
+        AlertDialog.Builder(this)
+            .setTitle(if (ok) "Codes cleared" else "Couldn't clear")
+            .setMessage(
+                if (ok) "Fault codes and the engine light have been reset. If the fault is still there, it'll come back."
+                else "The car didn't accept it. Try with the ignition on but the engine off."
+            )
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    private fun confirmClear() {
+        AlertDialog.Builder(this)
+            .setTitle("Clear fault codes?")
+            .setMessage("Do this with the ignition on and the engine OFF. It also resets the engine light and some learned values.")
+            .setPositiveButton("Clear") { _, _ -> obd?.requestClear() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---------- Today's mileage ----------
+
+    private fun dateNow(): String = SimpleDateFormat("yyyy-MM-dd", Locale.UK).format(Date())
+
+    private fun checkNewDay() {
+        val d = dateNow()
+        if (d != todayDate) {
+            todayDate = d
+            todayKm = 0.0
+            saveToday()
+        }
+    }
+
+    private fun saveToday() {
+        prefs.edit().putString("todayDate", todayDate).putFloat("todayKm", todayKm.toFloat()).apply()
+    }
+
+    private fun showToday() {
+        todayText.text = String.format(Locale.UK, "%.1f mi", todayKm * KM_TO_MI)
+    }
+
+    private fun confirmResetToday() {
+        AlertDialog.Builder(this)
+            .setTitle("Reset today's miles?")
+            .setPositiveButton("Reset") { _, _ ->
+                todayKm = 0.0
+                saveToday()
+                showToday()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---------- UI ----------
+
+    private fun dp(v: Float): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics).toInt()
+
+    private fun buildUi() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(BG)
+            setPadding(dp(8f), dp(6f), dp(8f), dp(6f))
+        }
+
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        speedGauge = GaugeView(this, "SPEED", "mph", 100f, 71f)
+        rpmGauge = GaugeView(this, "REVS", "rpm", 7000f, 6000f)
+        top.addView(speedGauge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        top.addView(rpmGauge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+
+        val tiles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val row1 = tileRow(tiles)
+        val row2 = tileRow(tiles)
+        val row3 = tileRow(tiles)
+        todayText = tile(row1, "TODAY")
+        voltsText = tile(row1, "BATTERY")
+        coolantText = tile(row2, "COOLANT")
+        intakeText = tile(row2, "AIR IN")
+        loadText = tile(row3, "LOAD")
+        throttleText = tile(row3, "THROTTLE")
+        top.addView(tiles, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.1f))
+
+        root.addView(top, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        statusText = TextView(this).apply {
+            setTextColor(GaugeView.GREY)
+            textSize = 15f
+            maxLines = 1
+            text = "Starting…"
+        }
+        bar.addView(statusText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(button("Faults") {
+            if (connected) {
+                obd?.requestCodes()
+            } else {
+                statusText.text = "Not connected to the car yet"
+            }
+        })
+        bar.addView(button("Reset today") { confirmResetToday() })
+        bar.addView(button("Dongle") { pickDevice() })
+        root.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52f)))
+
+        setContentView(root)
+    }
+
+    private fun tileRow(parent: LinearLayout): LinearLayout {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        parent.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        return row
+    }
+
+    private fun tile(row: LinearLayout, label: String): TextView {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(TILE)
+        }
+        val lbl = TextView(this).apply {
+            text = label
+            setTextColor(GaugeView.GREY)
+            textSize = 14f
+            gravity = Gravity.CENTER
+        }
+        val value = TextView(this).apply {
+            text = "--"
+            setTextColor(Color.WHITE)
+            textSize = 30f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        }
+        box.addView(lbl)
+        box.addView(value)
+        val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        lp.setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
+        row.addView(box, lp)
+        return value
+    }
+
+    private fun setTile(tv: TextView, text: String?, warn: Boolean) {
+        tv.text = text ?: "--"
+        tv.setTextColor(if (warn) GaugeView.RED else Color.WHITE)
+    }
+
+    private fun button(label: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            textSize = 15f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setBackgroundColor(TILE)
+            setPadding(dp(18f), 0, dp(18f), 0)
+            setOnClickListener { onClick() }
+        }.also { b ->
+            b.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT
+            ).apply { setMargins(dp(4f), dp(4f), dp(4f), dp(4f)) }
+        }
+
+    @Suppress("DEPRECATION")
+    private fun hideSystemBars() {
+        window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            or View.SYSTEM_UI_FLAG_FULLSCREEN
+            or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
+    }
+
+    companion object {
+        const val KM_TO_MI = 0.621371
+        val BG = 0xFF0E1116.toInt()
+        val TILE = 0xFF1A1F26.toInt()
+        val GREEN = 0xFF4CD964.toInt()
+    }
+}

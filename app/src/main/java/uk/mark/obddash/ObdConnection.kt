@@ -1,0 +1,230 @@
+package uk.mark.obddash
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothSocket
+import android.os.Handler
+import android.os.Looper
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.UUID
+
+/**
+ * Talks to a Bluetooth ELM327 dongle on a background thread and keeps reconnecting
+ * until stop() is called. All callbacks arrive on the main thread.
+ */
+class ObdConnection(
+    private val adapter: BluetoothAdapter,
+    private val address: String,
+    private val listener: Listener,
+) {
+    interface Listener {
+        fun onStatus(text: String, connected: Boolean)
+        fun onReading(r: Reading)
+        fun onCodes(codes: List<String>)
+        fun onCleared(ok: Boolean)
+    }
+
+    data class Reading(
+        var speedKmh: Int? = null,
+        var rpm: Int? = null,
+        var coolantC: Int? = null,
+        var intakeC: Int? = null,
+        var loadPct: Int? = null,
+        var throttlePct: Int? = null,
+        var volts: Float? = null,
+    )
+
+    @Volatile private var running = false
+    @Volatile private var wantCodes = false
+    @Volatile private var wantClear = false
+    private var socket: BluetoothSocket? = null
+    private var thread: Thread? = null
+    private lateinit var inp: InputStream
+    private lateinit var out: OutputStream
+    private var isCan = false
+    private var supported: Set<Int>? = null
+    private val main = Handler(Looper.getMainLooper())
+
+    fun start() {
+        if (running) return
+        running = true
+        thread = Thread({ loop() }, "obd").also { it.start() }
+    }
+
+    fun stop() {
+        running = false
+        closeSocket()
+        thread?.interrupt()
+    }
+
+    fun requestCodes() { wantCodes = true }
+    fun requestClear() { wantClear = true }
+
+    private fun post(f: () -> Unit) { main.post(f) }
+
+    private fun closeSocket() {
+        try { socket?.close() } catch (_: Exception) {}
+        socket = null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun loop() {
+        while (running) {
+            try {
+                post { listener.onStatus("Connecting to dongle…", false) }
+                val dev = adapter.getRemoteDevice(address)
+                try { adapter.cancelDiscovery() } catch (_: Exception) {}
+
+                var s = dev.createRfcommSocketToServiceRecord(SPP)
+                socket = s
+                try {
+                    s.connect()
+                } catch (e: IOException) {
+                    // Many cheap clones only answer on channel 1.
+                    try { s.close() } catch (_: Exception) {}
+                    val m = dev.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                    s = m.invoke(dev, 1) as BluetoothSocket
+                    socket = s
+                    s.connect()
+                }
+                inp = s.inputStream
+                out = s.outputStream
+
+                initElm()
+                post { listener.onStatus("Connected", true) }
+                pollLoop()
+            } catch (e: Exception) {
+                if (!running) break
+                val msg = e.message ?: e.javaClass.simpleName
+                post { listener.onStatus("Not connected – retrying ($msg)", false) }
+                closeSocket()
+                try { Thread.sleep(3000) } catch (_: InterruptedException) {}
+            }
+        }
+        closeSocket()
+    }
+
+    private fun initElm() {
+        cmd("ATZ", 3000)
+        Thread.sleep(500)
+        for (c in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1", "ATSP0")) cmd(c)
+        // First real request makes the ELM search for the car's protocol – can be slow.
+        supported = parseSupported(cmd("0100", 15000))
+        val dp = clean(cmd("ATDPN")).removePrefix("A")
+        isCan = dp.isNotEmpty() && dp[0] in "6789"
+    }
+
+    private fun pollLoop() {
+        val r = Reading()
+        var cycle = 0
+        while (running) {
+            if (wantClear) {
+                wantClear = false
+                val resp = clean(cmd("04", 8000))
+                val ok = resp.contains("44")
+                post { listener.onCleared(ok) }
+            }
+            if (wantCodes) {
+                wantCodes = false
+                val codes = readCodes()
+                post { listener.onCodes(codes) }
+            }
+
+            r.speedKmh = pid(0x0D)?.let { it[0] }
+            r.rpm = pid(0x0C)?.let { if (it.size >= 2) (it[0] * 256 + it[1]) / 4 else null }
+            if (cycle % 5 == 0) {
+                r.coolantC = pid(0x05)?.let { it[0] - 40 }
+                r.intakeC = pid(0x0F)?.let { it[0] - 40 }
+                r.loadPct = pid(0x04)?.let { it[0] * 100 / 255 }
+                r.throttlePct = pid(0x11)?.let { it[0] * 100 / 255 }
+            }
+            if (cycle % 10 == 0) {
+                r.volts = clean(cmd("ATRV")).removeSuffix("V").toFloatOrNull()
+            }
+            val copy = r.copy()
+            post { listener.onReading(copy) }
+            cycle++
+        }
+    }
+
+    /** Sends a command and returns everything up to the '>' prompt, or "" on timeout. */
+    private fun cmd(c: String, timeoutMs: Long = 4000): String {
+        while (inp.available() > 0) inp.read()
+        out.write((c + "\r").toByteArray())
+        out.flush()
+        val sb = StringBuilder()
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            if (inp.available() > 0) {
+                val ch = inp.read()
+                if (ch < 0) throw IOException("dongle closed")
+                if (ch == '>'.code) return sb.toString()
+                sb.append(ch.toChar())
+            } else {
+                Thread.sleep(10)
+            }
+        }
+        return ""
+    }
+
+    private fun clean(s: String): String =
+        s.uppercase().replace("SEARCHING...", "").replace(" ", "").trim()
+
+    private fun pid(p: Int): IntArray? {
+        val sup = supported
+        if (sup != null && p !in sup) return null
+        val hexPid = "%02X".format(p)
+        val resp = clean(cmd("01$hexPid"))
+        val key = "41$hexPid"
+        for (line in resp.split('\r', '\n')) {
+            val i = line.indexOf(key)
+            if (i >= 0) {
+                val bytes = line.substring(i + 4).chunked(2)
+                    .mapNotNull { if (it.length == 2) it.toIntOrNull(16) else null }
+                if (bytes.isNotEmpty()) return bytes.toIntArray()
+            }
+        }
+        return null
+    }
+
+    private fun parseSupported(resp: String): Set<Int>? {
+        val line = clean(resp).split('\r', '\n').firstOrNull { it.contains("4100") } ?: return null
+        val hex = line.substring(line.indexOf("4100") + 4)
+        if (hex.length < 8) return null
+        val mask = hex.substring(0, 8).toLongOrNull(16) ?: return null
+        val set = mutableSetOf<Int>()
+        for (n in 1..32) if ((mask shr (32 - n)) and 1L == 1L) set.add(n)
+        return set
+    }
+
+    private fun readCodes(): List<String> {
+        val raw = cmd("03", 8000).uppercase().replace("SEARCHING...", "")
+        val codes = mutableListOf<String>()
+        for (l0 in raw.split('\r', '\n')) {
+            var l = l0.replace(" ", "").trim()
+            if (l.isEmpty()) continue
+            if (l.length > 2 && l[1] == ':') l = l.substring(2) // CAN multi-frame "0:" "1:" prefixes
+            val idx = l.indexOf("43")
+            if (idx < 0) continue
+            var data = l.substring(idx + 2)
+            if (isCan && data.length >= 2) data = data.substring(2) // CAN puts a code count first
+            data.chunked(4)
+                .filter { it.length == 4 && it != "0000" }
+                .mapNotNull { decodeDtc(it) }
+                .forEach { codes.add(it) }
+        }
+        return codes.distinct()
+    }
+
+    private fun decodeDtc(h: String): String? {
+        val v = h.toIntOrNull(16) ?: return null
+        val system = "PCBU"[(v shr 14) and 3]
+        return system + ((v shr 12) and 3).toString() + "%03X".format(v and 0xFFF)
+    }
+
+    companion object {
+        val SPP: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+    }
+}
