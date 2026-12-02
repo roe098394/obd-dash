@@ -4,7 +4,10 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.view.View
 import kotlin.math.abs
@@ -14,8 +17,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * A round 270° dial with tick marks, numbers, a red zone and a needle that glides
- * smoothly between readings. The exact value is also shown as digits.
+ * The main rev counter: glowing blue face, chrome bezel, white ticks and a glowing needle that
+ * glides between readings, with the exact value in big digits in the middle.
  *
  * @param minorStep gap between small ticks (in the gauge's units)
  * @param majorStep gap between numbered ticks
@@ -43,13 +46,8 @@ class GaugeView(
     // Where the needle is currently drawn; it chases `value` a bit each frame.
     private var shown: Float? = null
 
-    private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
-    private val needlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        strokeCap = Paint.Cap.ROUND
-        color = NEEDLE
-    }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
     }
@@ -63,9 +61,9 @@ class GaugeView(
         if (size <= 0f) return
         val cx = width / 2f
         val cy = height / 2f
-        val r = size / 2f * 0.94f
+        val r = size / 2f * 0.9f
 
-        // Move the needle towards the real value (smooth, but quick enough for revs).
+        // Needle smoothing.
         val target = value
         var s = shown
         if (target != null && s != null) {
@@ -74,87 +72,101 @@ class GaugeView(
             shown = s
             if (s != target) postInvalidateOnAnimation()
         }
+        val hot = (target ?: 0f) >= redFrom
 
-        // Dark face.
-        arcPaint.style = Paint.Style.FILL
-        arcPaint.color = FACE
-        c.drawCircle(cx, cy, r, arcPaint)
-        arcPaint.style = Paint.Style.STROKE
+        // Outer glow.
+        p.style = Paint.Style.FILL
+        p.shader = RadialGradient(cx, cy, r * 1.12f,
+            intArrayOf(0x0035C4FF, 0x6635C4FF, 0x0035C4FF), floatArrayOf(0.78f, 0.9f, 1f), Shader.TileMode.CLAMP)
+        c.drawCircle(cx, cy, r * 1.12f, p)
 
-        // Red zone band round the outside.
-        val bandW = size * 0.035f
-        val bandR = r - bandW
+        // Chrome bezel.
+        p.shader = SweepGradient(cx, cy,
+            intArrayOf(0xFFE8EEF5.toInt(), 0xFF6E7987.toInt(), 0xFFFFFFFF.toInt(), 0xFF56606C.toInt(),
+                0xFFDDE4EC.toInt(), 0xFF6E7987.toInt(), 0xFFE8EEF5.toInt()), null)
+        c.drawCircle(cx, cy, r, p)
+
+        // Blue face, lighter in the middle like brushed metal under a light.
+        val face = r * 0.93f
+        p.shader = RadialGradient(cx, cy - face * 0.15f, face * 1.05f,
+            intArrayOf(0xFF7FA6DE.toInt(), 0xFF2F5296.toInt(), 0xFF142650.toInt(), 0xFF0A1430.toInt()),
+            floatArrayOf(0f, 0.35f, 0.75f, 1f), Shader.TileMode.CLAMP)
+        c.drawCircle(cx, cy, face, p)
+        // Soft shine across the top.
+        p.shader = RadialGradient(cx, cy - face * 0.55f, face * 0.6f,
+            0x44FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+        c.drawCircle(cx, cy, face, p)
+        p.shader = null
+
+        // Red zone glow inside the rim.
+        p.style = Paint.Style.STROKE
+        p.strokeCap = Paint.Cap.BUTT
+        val bandR = face - size * 0.03f
         oval.set(cx - bandR, cy - bandR, cx + bandR, cy + bandR)
-        arcPaint.strokeWidth = bandW
-        arcPaint.strokeCap = Paint.Cap.BUTT
         val redStart = 135f + 270f * (redFrom / max)
-        arcPaint.color = RED
-        c.drawArc(oval, redStart, 405f - redStart, false, arcPaint)
+        p.strokeWidth = size * 0.035f
+        p.color = 0x99FF4D4D.toInt()
+        c.drawArc(oval, redStart, 405f - redStart, false, p)
 
-        // Lit arc showing the current value.
+        // Lit track showing the current revs.
         if (s != null && s > 0f) {
-            arcPaint.color = if ((target ?: 0f) >= redFrom) RED else BLUE
-            arcPaint.alpha = 140
-            c.drawArc(oval, 135f, 270f * (s / max).coerceIn(0f, 1f), false, arcPaint)
-            arcPaint.alpha = 255
+            p.color = if (hot) 0xCCFF4D4D.toInt() else 0x9935C4FF.toInt()
+            c.drawArc(oval, 135f, 270f * (s / max).coerceIn(0f, 1f), false, p)
         }
 
         // Ticks and numbers.
-        val tickOuter = bandR - bandW * 0.8f
+        val tickOuter = bandR - size * 0.03f
+        p.strokeCap = Paint.Cap.ROUND
         var t = 0f
         while (t <= max + 0.01f) {
             val major = abs((t / majorStep) - (t / majorStep).roundToInt()) < 0.01f
             val a = angleFor(t)
-            val len = if (major) size * 0.075f else size * 0.04f
-            tickPaint.strokeWidth = if (major) size * 0.014f else size * 0.007f
-            tickPaint.color = if (t >= redFrom) RED else if (major) Color.WHITE else GREY
+            val len = if (major) size * 0.08f else size * 0.04f
+            p.strokeWidth = if (major) size * 0.016f else size * 0.008f
+            p.color = if (t >= redFrom) 0xFFFF6B6B.toInt() else if (major) Color.WHITE else 0xAAFFFFFF.toInt()
             val ca = cos(a).toFloat()
             val sa = sin(a).toFloat()
             c.drawLine(cx + ca * tickOuter, cy + sa * tickOuter,
-                cx + ca * (tickOuter - len), cy + sa * (tickOuter - len), tickPaint)
+                cx + ca * (tickOuter - len), cy + sa * (tickOuter - len), p)
             if (major) {
-                val lr = tickOuter - len - size * 0.065f
-                textPaint.textSize = size * 0.075f
-                textPaint.color = if (t >= redFrom) RED else Color.WHITE
-                val txt = (t / labelDivide).roundToInt().toString()
-                c.drawText(txt, cx + ca * lr, cy + sa * lr + textPaint.textSize * 0.35f, textPaint)
+                val lr = tickOuter - len - size * 0.07f
+                text.textSize = size * 0.085f
+                text.color = if (t >= redFrom) 0xFFFF6B6B.toInt() else Color.WHITE
+                c.drawText((t / labelDivide).roundToInt().toString(), cx + ca * lr, cy + sa * lr + text.textSize * 0.35f, text)
             }
             t += minorStep
         }
 
-        // Unit / scale label under the centre.
-        textPaint.color = GREY
-        textPaint.textSize = size * 0.06f
-        c.drawText(unit, cx, cy - size * 0.13f, textPaint)
-
-        // Digital readout in the lower gap.
-        textPaint.color = if ((target ?: 0f) >= redFrom) RED else Color.WHITE
-        textPaint.textSize = size * 0.14f
-        c.drawText(target?.roundToInt()?.toString() ?: "--", cx, cy + r * 0.62f, textPaint)
-        textPaint.color = GREY
-        textPaint.textSize = size * 0.055f
-        c.drawText(label, cx, cy + r * 0.80f, textPaint)
-
-        // Needle.
+        // Needle: soft blue glow underneath, white on top.
         if (s != null) {
             val a = angleFor(s)
             val ca = cos(a).toFloat()
             val sa = sin(a).toFloat()
-            needlePaint.strokeWidth = size * 0.022f
-            c.drawLine(cx - ca * size * 0.06f, cy - sa * size * 0.06f,
-                cx + ca * (tickOuter - size * 0.02f), cy + sa * (tickOuter - size * 0.02f), needlePaint)
+            val tip = tickOuter - size * 0.02f
+            p.color = 0x6635C4FF
+            p.strokeWidth = size * 0.05f
+            c.drawLine(cx, cy, cx + ca * tip, cy + sa * tip, p)
+            p.color = 0xFFF2F6FF.toInt()
+            p.strokeWidth = size * 0.02f
+            c.drawLine(cx, cy, cx + ca * tip, cy + sa * tip, p)
         }
-        arcPaint.style = Paint.Style.FILL
-        arcPaint.color = HUB
-        c.drawCircle(cx, cy, size * 0.045f, arcPaint)
+
+        // Big readout in the middle, over the needle.
+        text.setShadowLayer(size * 0.02f, 0f, 0f, 0xCC000000.toInt())
+        text.color = if (hot) 0xFFFF6B6B.toInt() else Color.WHITE
+        text.textSize = size * 0.15f
+        c.drawText(target?.roundToInt()?.toString() ?: "--", cx, cy + size * 0.05f, text)
+        text.color = 0xFFDCE6F5.toInt()
+        text.textSize = size * 0.07f
+        c.drawText(label, cx, cy + size * 0.13f, text)
+        text.color = 0xAADCE6F5.toInt()
+        text.textSize = size * 0.04f
+        c.drawText(unit, cx, cy + size * 0.19f, text)
+        text.clearShadowLayer()
     }
 
     companion object {
-        val FACE = 0xFF14181E.toInt()
-        val HUB = 0xFF2A2F36.toInt()
-        val BLUE = 0xFF35C4FF.toInt()
         val RED = 0xFFFF4D4D.toInt()
         val GREY = 0xFF9AA4B2.toInt()
-        val NEEDLE = 0xFFFF7A1A.toInt()
     }
 }

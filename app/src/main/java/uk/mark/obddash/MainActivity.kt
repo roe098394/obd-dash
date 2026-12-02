@@ -32,7 +32,7 @@ import java.util.Locale
 
 class MainActivity : Activity(), ObdConnection.Listener {
 
-    private lateinit var tempGauge: GaugeView
+    private lateinit var tempGauge: CoolantBarView
     private lateinit var rpmGauge: GaugeView
     private lateinit var idleText: TextView
     private lateinit var fuelTank: FuelTankView
@@ -229,7 +229,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     override fun onStatus(text: String, connected: Boolean) {
         if (connected && !this.connected) unlockIfTrusted()
         this.connected = connected
-        statusText.text = text
+        statusText.text = if (connected && text == "Connected") "Connected  ●" else text
         statusText.setTextColor(if (connected) GREEN else GaugeView.GREY)
     }
 
@@ -639,6 +639,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private fun updateVoiceButton() {
         val on = prefs.getBoolean(VoiceNoteService.KEY_ON, true)
         voiceButton.text = if (!voiceReady()) "Voice: setup" else if (on) "Voice: On" else "Voice: Off"
+        (voiceButton.background as? BevelDrawable)?.indicator =
+            if (!voiceReady()) Look.AMBER else if (on) Look.GREEN else Look.OFF
     }
 
     private fun voiceSettings() {
@@ -820,7 +822,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BG)
+            background = CarbonDrawable(resources.displayMetrics.density)
             setPadding(dp(8f), dp(6f), dp(8f), dp(6f))
         }
 
@@ -828,8 +830,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         // Rev counter is the main, biggest dial.
         rpmGauge = GaugeView(this, "REVS", "×1000 rpm", 7000f, 6000f,
             minorStep = 500f, majorStep = 1000f, labelDivide = 1000f)
-        tempGauge = GaugeView(this, "COOLANT", "°C", 130f, 105f,
-            minorStep = 10f, majorStep = 20f)
+        tempGauge = CoolantBarView(this)
         top.addView(rpmGauge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.4f))
         top.addView(tempGauge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
 
@@ -901,11 +902,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(TILE)
+            background = BevelDrawable(resources.displayMetrics.density)
         }
         val lbl = TextView(this).apply {
             text = label
-            setTextColor(GaugeView.GREY)
+            setTextColor(Look.TEXT_LABEL)
+            typeface = Typeface.DEFAULT_BOLD
             textSize = 14f
             gravity = Gravity.CENTER
         }
@@ -915,6 +917,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             textSize = 30f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
+            setShadowLayer(4f, 0f, 2f, 0xCC000000.toInt())
         }
         box.addView(lbl)
         box.addView(value)
@@ -935,8 +938,18 @@ class MainActivity : Activity(), ObdConnection.Listener {
             textSize = 15f
             isAllCaps = false
             setTextColor(Color.WHITE)
-            setBackgroundColor(TILE)
-            setPadding(dp(18f), 0, dp(18f), 0)
+            typeface = Typeface.DEFAULT_BOLD
+            val bevel = BevelDrawable(resources.displayMetrics.density, Look.GREEN)
+            background = bevel
+            stateListAnimator = null
+            setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> bevel.pressed = true
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> bevel.pressed = false
+                }
+                false
+            }
+            setPadding(dp(18f), 0, dp(18f), dp(4f))
             setOnClickListener { onClick() }
         }.also { b ->
             b.layoutParams = LinearLayout.LayoutParams(
