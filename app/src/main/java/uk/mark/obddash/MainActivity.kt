@@ -57,6 +57,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private var throttleMin = 100
 
     private lateinit var fuel: FuelTracker
+    private lateinit var iphone: IphoneKeyboard
+    private lateinit var uberMapsButton: Button
+    private var nextIsUber = true
     private var tts: android.speech.tts.TextToSpeech? = null
     private var ttsReady = false
     private val lastSaid = HashMap<String, Long>()
@@ -153,6 +156,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         tts?.shutdown()
         clockHandler.removeCallbacks(clockTick)
         obd?.stop()
+        if (::iphone.isInitialized) iphone.stop()
         saveToday()
         try { unregisterReceiver(installReceiver) } catch (_: Exception) {}
         super.onDestroy()
@@ -163,7 +167,14 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private fun adapter(): BluetoothAdapter? =
         (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
 
+    private fun startIphone() {
+        if (::iphone.isInitialized) return
+        iphone = IphoneKeyboard(this) { msg -> statusText.text = msg }
+        iphone.start()
+    }
+
     private fun startObd() {
+        startIphone()
         val ad = adapter()
         if (ad == null) {
             statusText.text = "This phone has no Bluetooth"
@@ -300,6 +311,82 @@ class MainActivity : Activity(), ObdConnection.Listener {
         statusText.removeCallbacks(unlockTick)
         unlockTries = 0
         statusText.postDelayed(unlockTick, 1500)
+    }
+
+    // ---------- iPhone buttons ----------
+
+    private fun appName(key: String, default: String) = prefs.getString(key, default) ?: default
+
+    private fun updateUberMapsButton() {
+        uberMapsButton.text = if (nextIsUber) "Uber" else "Maps"
+    }
+
+    private fun iphoneOpen(app: String) {
+        if (!::iphone.isInitialized || !iphone.supported) {
+            statusText.text = "This phone can't act as an iPhone keyboard"
+            return
+        }
+        statusText.text = "Opening $app on the iPhone…"
+        iphone.openApp(app)
+    }
+
+    private fun iphoneSetup() {
+        val works = ::iphone.isInitialized && iphone.supported
+        val state = when {
+            !works -> "Not supported on this phone, sorry – Huawei has left the keyboard feature out."
+            iphone.connected -> "iPhone is connected. ✔"
+            else -> "iPhone not connected yet."
+        }
+        AlertDialog.Builder(this)
+            .setTitle("iPhone buttons")
+            .setMessage("$state\n\nThe buttons go to the iPhone's home screen, search for the app and open it. The iPhone needs to be unlocked.")
+            .setPositiveButton("Pair iPhone") { _, _ -> pairIphone() }
+            .setNeutralButton("Choose apps") { _, _ -> chooseIphoneApps() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun pairIphone() {
+        if (!::iphone.isInitialized || !iphone.supported) {
+            statusText.text = "This phone can't act as an iPhone keyboard"
+            return
+        }
+        try { startActivity(iphone.discoverableIntent()) } catch (_: Exception) {}
+        AlertDialog.Builder(this)
+            .setTitle("Pair the iPhone")
+            .setMessage("1. Allow this phone to be visible if it asks.\n2. On the iPhone: Settings → Bluetooth.\n3. Under Other Devices, tap this phone (it may show as a keyboard).\n4. Accept the pairing on both phones.\n\nAfter that it reconnects by itself.")
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    private fun chooseIphoneApps() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20f), dp(8f), dp(20f), 0)
+        }
+        fun field(label: String, value: String): android.widget.EditText {
+            box.addView(TextView(this).apply { text = label })
+            return android.widget.EditText(this).apply { setText(value) }.also { box.addView(it) }
+        }
+        val uber = field("Uber button searches for", appName("appUber", "Uber Driver"))
+        val maps = field("Maps button searches for", appName("appMaps", "Google Maps"))
+        val claude = field("Claude button searches for", appName("appClaude", "Claude"))
+        box.addView(TextView(this).apply {
+            text = "Tip: on the iPhone you can make a Shortcut that starts a Claude voice chat, then put the Shortcut's name here."
+            setTextColor(GaugeView.GREY)
+        })
+        AlertDialog.Builder(this)
+            .setTitle("What the buttons open")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                prefs.edit()
+                    .putString("appUber", uber.text.toString().trim().ifEmpty { "Uber Driver" })
+                    .putString("appMaps", maps.text.toString().trim().ifEmpty { "Google Maps" })
+                    .putString("appClaude", claude.text.toString().trim().ifEmpty { "Claude" })
+                    .apply()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // ---------- Spoken warnings ----------
@@ -465,6 +552,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 if (auto) "Auto-start with radio: ON (tap to turn off)" else "Auto-start with radio: OFF (tap to turn on)",
                 "Voice notes",
                 "Shift beep: " + prefs.getInt("shiftRpm", 3000).let { if (it == 0) "off" else "$it rpm" },
+                "iPhone buttons (pair / choose apps)",
                 "Check for app update",
                 "Dongle log (for fixing problems)",
             )) { _, i ->
@@ -473,7 +561,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
                     1 -> toggleAutoStart(!auto)
                     2 -> voiceSettings()
                     3 -> chooseShiftRpm()
-                    4 -> checkForUpdate(quiet = false)
+                    4 -> iphoneSetup()
+                    5 -> checkForUpdate(quiet = false)
                     else -> AlertDialog.Builder(this)
                         .setTitle("Dongle log")
                         .setMessage(ObdConnection.log())
@@ -749,6 +838,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         val row2 = tileRow(tiles)
         val row3 = tileRow(tiles)
         todayText = tile(row1, "TODAY")
+        (todayText.parent as View).setOnClickListener { confirmResetToday() }
         voltsText = tile(row1, "BATTERY")
         idleText = tile(row2, "IDLE TODAY")
         fuelTank = FuelTankView(this).apply { setOnClickListener { fuelMenu() } }
@@ -786,7 +876,13 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 statusText.text = "Not connected to the car yet"
             }
         })
-        bar.addView(button("Reset today") { confirmResetToday() })
+        uberMapsButton = button("Uber") {
+            iphoneOpen(if (nextIsUber) appName("appUber", "Uber Driver") else appName("appMaps", "Google Maps"))
+            nextIsUber = !nextIsUber
+            updateUberMapsButton()
+        }
+        bar.addView(uberMapsButton)
+        bar.addView(button("Claude") { iphoneOpen(appName("appClaude", "Claude")) })
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
         bar.addView(button("Setup") { setupMenu() })
