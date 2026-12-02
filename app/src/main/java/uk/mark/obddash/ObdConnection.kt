@@ -45,6 +45,7 @@ class ObdConnection(
     private lateinit var out: OutputStream
     private var isCan = false
     private var silentReplies = 0
+    private var noDataCycles = 0
     private var supported: Set<Int>? = null
     private val main = Handler(Looper.getMainLooper())
 
@@ -86,7 +87,6 @@ class ObdConnection(
                 out = s.outputStream
 
                 initElm()
-                post { listener.onStatus("Connected", true) }
                 pollLoop()
             } catch (e: Exception) {
                 if (!running) break
@@ -135,13 +135,35 @@ class ObdConnection(
         cmd("ATZ", 5000)
         Thread.sleep(800)
         cmd("ATE0")
-        for (c in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1", "ATSP0")) cmd(c)
-        // First real request makes the ELM search for the car's protocol – can be slow.
-        // Makes the ELM search for the car's protocol. Not used to skip PIDs any more:
-        // a bad reply here used to blank the whole dash.
-        cmd("0100", 15000)
-        val dp = clean(cmd("ATDPN")).removePrefix("A")
-        isCan = dp.isNotEmpty() && dp[0] in "6789"
+        for (c in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1")) cmd(c)
+        findProtocol()
+    }
+
+    /**
+     * Finds the protocol the car answers on. Tries the one that last worked first, then the
+     * older K-line ones a 2007 C1 uses, then auto. Returns true when the car answered.
+     */
+    private fun findProtocol(): Boolean {
+        val order = (listOf(goodProtocol) + listOf("5", "4", "3", "0", "6"))
+            .filterNotNull().distinct()
+        for (p in order) {
+            if (!running) return false
+            post { listener.onStatus("Talking to the car (trying protocol $p)…", true) }
+            cmd("ATPC")
+            cmd("ATSP$p")
+            cmd("ATST FF") // give a slow ECU the longest time to answer
+            val reply = clean(cmd("0100", 15000))
+            if (reply.contains("4100")) {
+                goodProtocol = p
+                val dp = clean(cmd("ATDPN")).removePrefix("A")
+                isCan = dp.isNotEmpty() && dp[0] in "6789"
+                cmd("ATST 64") // back to a normal, quicker timeout
+                post { listener.onStatus("Connected", true) }
+                return true
+            }
+        }
+        post { listener.onStatus("Dongle connected – car not answering (engine off?)", true) }
+        return false
     }
 
     private fun pollLoop() {
@@ -171,6 +193,19 @@ class ObdConnection(
             if (cycle % 10 == 0) {
                 r.volts = Regex("(\\d{1,2}\\.\\d)V").find(clean(cmd("ATRV")))?.groupValues?.get(1)?.toFloatOrNull()
             }
+            // Car stopped answering (ECU dropped the session): find the protocol again.
+            if (r.rpm == null && r.speedKmh == null) {
+                if (++noDataCycles >= 5) {
+                    noDataCycles = 0
+                    if (!findProtocol()) {
+                        // Engine probably off – try again in a bit without hammering it.
+                        for (i in 0 until 20) { if (!running) break; Thread.sleep(500) }
+                    }
+                }
+            } else {
+                noDataCycles = 0
+            }
+
             val copy = r.copy()
             post { listener.onReading(copy) }
             cycle++
@@ -259,6 +294,8 @@ class ObdConnection(
 
     companion object {
         @Volatile private var current: ObdConnection? = null
+        /** The protocol the car last answered on, tried first next time. */
+        @Volatile private var goodProtocol: String? = null
         private val logLines = ArrayDeque<String>()
 
         private fun addLog(cmd: String, reply: String) {
