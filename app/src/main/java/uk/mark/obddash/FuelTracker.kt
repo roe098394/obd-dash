@@ -36,8 +36,9 @@ class FuelTracker(private val prefs: SharedPreferences) {
         get() = litres?.let { it / LITRES_PER_GALLON * mpg }
 
     /** Called with each reading. hours = time since the last reading. */
-    fun tick(rpm: Int?, loadPct: Int?, speedKmh: Int?, hours: Double) {
-        if (rpm == null || rpm < 300 || hours <= 0) return
+    /** Returns the litres used during this step. */
+    fun tick(rpm: Int?, loadPct: Int?, speedKmh: Int?, hours: Double): Double {
+        if (rpm == null || rpm < 300 || hours <= 0) return 0.0
         val load = (loadPct ?: 25).coerceIn(5, 100)
         val airGramsPerSec = ENGINE_LITRES * rpm / 120.0 * load / 100.0 * AIR_GRAMS_PER_LITRE
         val fuelLitresPerHour = airGramsPerSec / AFR / PETROL_GRAMS_PER_LITRE * 3600 * factor
@@ -46,6 +47,7 @@ class FuelTracker(private val prefs: SharedPreferences) {
         totalLitres += used
         totalMiles += (speedKmh ?: 0) * hours * 0.621371
         litres = litres?.let { (it - used).coerceAtLeast(0.0) }
+        return used
     }
 
     fun addFuel(pounds: Double, pencePerLitre: Float) {

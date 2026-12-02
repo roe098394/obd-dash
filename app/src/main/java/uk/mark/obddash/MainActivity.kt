@@ -36,7 +36,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private lateinit var rpmGauge: GaugeView
     private lateinit var idleText: TextView
     private lateinit var fuelTank: FuelTankView
-    private lateinit var loadText: TextView
+    private lateinit var costText: TextView
+    private var todayLitres = 0.0
     private lateinit var timerText: TextView
     private lateinit var timerLabel: TextView
 
@@ -111,6 +112,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         todayDate = prefs.getString("todayDate", "") ?: ""
         todayKm = prefs.getFloat("todayKm", 0f).toDouble()
         idleSec = prefs.getFloat("idleSec", 0f).toDouble()
+        todayLitres = prefs.getFloat("todayLitres", 0f).toDouble()
         throttleMin = prefs.getInt("throttleMin", 100)
         fuel = FuelTracker(prefs)
         showFuel()
@@ -250,7 +252,6 @@ class MainActivity : Activity(), ObdConnection.Listener {
         fuelTank.onSpeed(r.speedKmh)
         rpmGauge.value = r.rpm?.toFloat()
 
-        setTile(loadText, r.loadPct?.let { "$it%" }, warn = false)
         val v = r.volts
         setTile(voltsText, v?.let { String.format(Locale.UK, "%.1fV", it) }, warn = v != null && v < 11.8f)
 
@@ -263,7 +264,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 val hours = (now - lastSpeedTime) / 3_600_000.0
                 if (hours > 0 && hours < 30.0 / 3600) {
                     todayKm += sp * hours
-                    fuel.tick(r.rpm, r.loadPct, sp, hours)
+                    todayLitres += fuel.tick(r.rpm, r.loadPct, sp, hours)
                     // Engine running but not moving = idling.
                     if (sp == 0 && (r.rpm ?: 0) > 300) idleSec += hours * 3600
                 }
@@ -835,27 +836,32 @@ class MainActivity : Activity(), ObdConnection.Listener {
             todayDate = d
             todayKm = 0.0
             idleSec = 0.0
+            todayLitres = 0.0
             saveToday()
         }
     }
 
     private fun saveToday() {
         prefs.edit().putString("todayDate", todayDate).putFloat("todayKm", todayKm.toFloat())
-            .putFloat("idleSec", idleSec.toFloat()).apply()
+            .putFloat("idleSec", idleSec.toFloat())
+            .putFloat("todayLitres", todayLitres.toFloat()).apply()
     }
 
     private fun showToday() {
         todayText.text = String.format(Locale.UK, "%.1f mi", todayKm * KM_TO_MI)
+        val pounds = todayLitres * fuel.lastPricePence / 100
+        costText.text = String.format(Locale.UK, "£%.2f", pounds)
         val mins = (idleSec / 60).toInt()
         idleText.text = if (mins >= 60) String.format(Locale.UK, "%dh %02dm", mins / 60, mins % 60) else "${mins}m"
     }
 
     private fun confirmResetToday() {
         AlertDialog.Builder(this)
-            .setTitle("Reset today's miles and idle time?")
+            .setTitle("Reset today's miles, idle time and fuel cost?")
             .setPositiveButton("Reset") { _, _ ->
                 todayKm = 0.0
                 idleSec = 0.0
+                todayLitres = 0.0
                 saveToday()
                 showToday()
             }
@@ -895,7 +901,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         row2.addView(fuelTank, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
             setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
         })
-        loadText = tile(row3, "LOAD")
+        costText = tile(row3, "FUEL TODAY")
         timerText = tile(row3, "TIMER")
         timerLabel = (timerText.parent as LinearLayout).getChildAt(0) as TextView
         (timerText.parent as View).apply {
