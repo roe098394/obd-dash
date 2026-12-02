@@ -18,6 +18,8 @@ class ObdConnection(
     private val adapter: BluetoothAdapter,
     private val address: String,
     private val listener: Listener,
+    /** True when the phone is on charge (i.e. probably plugged into the car). */
+    private val isPlugged: () -> Boolean = { true },
 ) {
     interface Listener {
         fun onStatus(text: String, connected: Boolean)
@@ -66,6 +68,15 @@ class ObdConnection(
         thread?.interrupt()
     }
 
+    /** Sleeps for [ms] in small steps so stop() is quick. Returns false if stopped. */
+    private fun nap(ms: Long): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (running && System.currentTimeMillis() < end) {
+            try { Thread.sleep(250) } catch (_: InterruptedException) { return false }
+        }
+        return running
+    }
+
     fun requestCodes() { wantCodes = true }
     fun requestClear() { wantClear = true }
 
@@ -78,7 +89,16 @@ class ObdConnection(
 
     @SuppressLint("MissingPermission")
     private fun loop() {
+        var failures = 0
         while (running) {
+            // Not on charge = not in a running car. Don't keep the Bluetooth radio busy
+            // hunting for a dongle that isn't there; just check again in a bit.
+            if (!isPlugged()) {
+                post { listener.onStatus("Not plugged in – dongle search paused", false) }
+                failures = 0
+                if (!nap(15_000)) break
+                continue
+            }
             try {
                 post { listener.onStatus("Connecting to dongle…", false) }
                 val dev = adapter.getRemoteDevice(address)
@@ -89,14 +109,18 @@ class ObdConnection(
                 inp = s.inputStream
                 out = s.outputStream
 
+                failures = 0
                 initElm()
                 pollLoop()
             } catch (e: Exception) {
                 if (!running) break
                 val msg = e.message ?: e.javaClass.simpleName
-                post { listener.onStatus("Not connected – retrying ($msg)", false) }
                 closeSocket()
-                try { Thread.sleep(3000) } catch (_: InterruptedException) {}
+                failures++
+                // Quick retries at first, then back off so Bluetooth is free for other things.
+                val wait = if (failures < 3) 3_000L else 30_000L
+                post { listener.onStatus("Not connected – retrying in ${wait / 1000}s ($msg)", false) }
+                if (!nap(wait)) break
             }
         }
         closeSocket()

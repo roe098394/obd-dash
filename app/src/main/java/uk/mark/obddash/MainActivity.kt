@@ -207,7 +207,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             return
         }
         obd?.stop()
-        obd = ObdConnection(ad, addr, this).also { it.start() }
+        obd = ObdConnection(ad, addr, this) { isCharging() }.also { it.start() }
     }
 
     @SuppressLint("MissingPermission")
@@ -434,6 +434,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun isCharging(): Boolean {
+        val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return true
+        return i.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0
     }
 
     // ---------- Stopwatch ----------
