@@ -370,7 +370,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         }
         val uber = field("Uber button searches for", appName("appUber", "Uber Driver"))
         val maps = field("Maps button searches for", appName("appMaps", "Google Maps"))
-        val claude = field("Claude button searches for", appName("appClaude", "Claude"))
+        val claude = field("Claude button searches for", appName("appClaude", "Ring Claude"))
         box.addView(TextView(this).apply {
             text = "Tip: on the iPhone you can make a Shortcut that starts a Claude voice chat, then put the Shortcut's name here."
             setTextColor(GaugeView.GREY)
@@ -382,7 +382,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 prefs.edit()
                     .putString("appUber", uber.text.toString().trim().ifEmpty { "Uber Driver" })
                     .putString("appMaps", maps.text.toString().trim().ifEmpty { "Google Maps" })
-                    .putString("appClaude", claude.text.toString().trim().ifEmpty { "Claude" })
+                    .putString("appClaude", claude.text.toString().trim().ifEmpty { "Ring Claude" })
                     .apply()
             }
             .setNegativeButton("Cancel", null)
@@ -882,7 +882,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             updateUberMapsButton()
         }
         bar.addView(uberMapsButton)
-        bar.addView(button("Claude") { iphoneOpen(appName("appClaude", "Claude")) })
+        bar.addView(button("Claude") { iphoneOpen(appName("appClaude", "Ring Claude")) })
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
         bar.addView(button("Setup") { setupMenu() })
