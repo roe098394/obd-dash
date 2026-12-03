@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="usb_popup_description">When you plug the phone into the car, C1 Dash taps Cancel on the USB pop-up (Transfer files / Charge only) for you. It only looks for that pop-up and nothing else.</string>
+</resources>

@@ -593,6 +593,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 if (auto) "Auto-start with radio: ON (tap to turn off)" else "Auto-start with radio: OFF (tap to turn on)",
                 "Voice notes",
                 "Shift beep: " + prefs.getInt("shiftRpm", 3000).let { if (it == 0) "off" else "$it rpm" },
+                "Auto-cancel USB pop-up: " + if (UsbPopupService.isOn(this)) "ON" else "OFF (tap to set up)",
                 "Check for app update",
                 "Dongle log (for fixing problems)",
             )) { _, i ->
@@ -601,7 +602,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
                     1 -> toggleAutoStart(!auto)
                     2 -> voiceSettings()
                     3 -> chooseShiftRpm()
-                    4 -> checkForUpdate(quiet = false)
+                    4 -> usbPopupSettings()
+                    5 -> checkForUpdate(quiet = false)
                     else -> AlertDialog.Builder(this)
                         .setTitle("Dongle log")
                         .setMessage(ObdConnection.log())
@@ -610,6 +612,16 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 }
             }
             .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun usbPopupSettings() {
+        AlertDialog.Builder(this)
+            .setTitle("Auto-cancel USB pop-up")
+            .setMessage("On the next screen, find \"C1 Dash USB pop-up\" (it may be under Downloaded apps or Installed services) and switch it on. " +
+                "After that, the \"Transfer files / Charge only\" pop-up is cancelled for you when you plug into the car.")
+            .setPositiveButton("Open settings") { _, _ -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
