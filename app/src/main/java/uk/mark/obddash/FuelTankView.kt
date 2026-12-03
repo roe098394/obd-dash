@@ -178,12 +178,12 @@ class FuelTankView(context: Context) : View(context) {
         // Readout.
         val tx = canR + (w - canR) / 2
         text.setShadowLayer(h * 0.03f, 0f, 0f, 0xCC000000.toInt())
-        val sl = sinceLight
+        val since = sinceLight
         val room = (w - canR) * 0.92f
-        if (m != null && l != null && sl != null) {
+        if (m != null && l != null && since != null) {
             // Fuel light is on: miles driven since then becomes the big number, in amber.
-            val num = if (sl < 10f) String.format(java.util.Locale.UK, "%.1f", sl)
-                      else String.format(java.util.Locale.UK, "%.0f", sl)
+            val num = if (since < 10f) String.format(java.util.Locale.UK, "%.1f", since)
+                      else String.format(java.util.Locale.UK, "%.0f", since)
             text.color = 0xFFFFB020.toInt()
             text.textSize = h * 0.34f
             val nw = text.measureText(num)
