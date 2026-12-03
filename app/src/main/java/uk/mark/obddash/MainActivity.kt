@@ -496,6 +496,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         fuelTank.litres = l?.toFloat()
         fuelTank.miles = m?.toInt()
         fuelTank.low = m != null && m < 25
+        fuelTank.sinceLight = fuel.milesSinceLight?.toFloat()
         fuelTank.fraction = l?.let { (it / FuelTracker.TANK_LITRES).toFloat() }
     }
 

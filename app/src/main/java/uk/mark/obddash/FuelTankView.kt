@@ -28,6 +28,8 @@ class FuelTankView(context: Context) : View(context) {
     var miles: Int? = null
     var litres: Float? = null
     var low = false
+    /** Miles since the fuel light came on, or null when not counting. */
+    var sinceLight: Float? = null
 
     // Tilt of the fuel surface (-1..1) and how fast it's swinging – a simple spring.
     private var tilt = 0f
@@ -183,9 +185,21 @@ class FuelTankView(context: Context) : View(context) {
             text.textSize = h * 0.13f
             text.color = Look.TEXT_LABEL
             c.drawText("miles", tx, h * 0.64f, text)
-            text.color = if (low) GaugeView.RED else Color.WHITE
-            text.textSize = h * 0.15f
-            c.drawText(String.format(java.util.Locale.UK, "%.1f L", l), tx, h * 0.86f, text)
+            val sl = sinceLight
+            if (sl != null) {
+                // Fuel light is on: show miles driven since, in amber, shrunk to fit.
+                val s = String.format(java.util.Locale.UK, "light +%.1f mi", sl)
+                text.color = 0xFFFFB020.toInt()
+                text.textSize = h * 0.15f
+                val room = (w - canR) * 0.92f
+                val tw = text.measureText(s)
+                if (tw > room) text.textSize *= room / tw
+                c.drawText(s, tx, h * 0.86f, text)
+            } else {
+                text.color = if (low) GaugeView.RED else Color.WHITE
+                text.textSize = h * 0.15f
+                c.drawText(String.format(java.util.Locale.UK, "%.1f L", l), tx, h * 0.86f, text)
+            }
         } else {
             text.color = Look.TEXT_LABEL
             text.textSize = h * 0.14f

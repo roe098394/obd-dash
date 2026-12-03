@@ -21,6 +21,10 @@ class FuelTracker(private val prefs: SharedPreferences) {
     private var addedSinceLight = prefs.getFloat("fuelAddedSinceLight", 0f).toDouble()
     private var lightSeen = prefs.getBoolean("fuelLightSeen", false)
 
+    /** Miles driven since "Fuel light just came on" was tapped, or null once fuel is added. */
+    var milesSinceLight: Double? = prefs.getFloat("fuelMilesSinceLight", -1f).toDouble().takeIf { it >= 0 }
+        private set
+
     // Long-run economy, for the miles-left figure.
     private var totalMiles = prefs.getFloat("fuelTotalMiles", 0f).toDouble()
     private var totalLitres = prefs.getFloat("fuelTotalLitres", 0f).toDouble()
@@ -38,6 +42,7 @@ class FuelTracker(private val prefs: SharedPreferences) {
     /** Called with each reading. hours = time since the last reading. */
     /** Returns the litres used during this step. */
     fun tick(rpm: Int?, loadPct: Int?, speedKmh: Int?, hours: Double): Double {
+        if (hours > 0 && speedKmh != null) milesSinceLight = milesSinceLight?.plus(speedKmh * hours * 0.621371)
         if (rpm == null || rpm < 300 || hours <= 0) return 0.0
         val load = (loadPct ?: 25).coerceIn(5, 100)
         val airGramsPerSec = ENGINE_LITRES * rpm / 120.0 * load / 100.0 * AIR_GRAMS_PER_LITRE
@@ -54,6 +59,7 @@ class FuelTracker(private val prefs: SharedPreferences) {
         val added = pounds * 100 / pencePerLitre
         lastPricePence = pencePerLitre
         addedSinceLight += added
+        milesSinceLight = null
         litres = ((litres ?: LIGHT_LITRES) + added).coerceAtMost(TANK_LITRES)
         save()
     }
@@ -70,6 +76,7 @@ class FuelTracker(private val prefs: SharedPreferences) {
             }
         }
         lightSeen = true
+        milesSinceLight = 0.0
         litres = LIGHT_LITRES
         usedSinceLight = 0.0
         addedSinceLight = 0.0
@@ -83,6 +90,7 @@ class FuelTracker(private val prefs: SharedPreferences) {
             .putFloat("fuelUsedSinceLight", usedSinceLight.toFloat())
             .putFloat("fuelAddedSinceLight", addedSinceLight.toFloat())
             .putBoolean("fuelLightSeen", lightSeen)
+            .putFloat("fuelMilesSinceLight", (milesSinceLight ?: -1.0).toFloat())
             .putFloat("fuelTotalMiles", totalMiles.toFloat())
             .putFloat("fuelTotalLitres", totalLitres.toFloat())
             .putFloat("fuelPrice", lastPricePence)
