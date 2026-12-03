@@ -5,5 +5,10 @@
   "idleMins": 67,
   "fuelLitres": 9.46,
   "fuelCost": 14.36,
-  "updated": "2026-12-03T23:17:49+0000"
+  "fuelBought": 0,
+  "fuelPrice": 151.7,
+  "tankLitres": 11.2,
+  "tankSize": 35,
+  "milesLeft": 163,
+  "updated": "2026-12-03T23:51:29+0000"
 }
