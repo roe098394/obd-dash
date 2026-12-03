@@ -930,6 +930,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
         .put("fuelCost", Math.round(todayLitres * fuel.lastPricePence) / 100.0)
         .put("fuelBought", Math.round(todayFuelBought * 100) / 100.0)
         .put("fuelPrice", Math.round(fuel.lastPricePence * 10) / 10.0)
+        .apply {
+            // Fuel left in the tank, for the gauge on the stats page.
+            fuel.litres?.let { put("tankLitres", Math.round(it * 10) / 10.0); put("tankSize", FuelTracker.TANK_LITRES) }
+            fuel.milesLeft?.let { put("milesLeft", it.toInt()) }
+        }
         .put("updated", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.UK).format(Date()))
 
     /** Sends today's car numbers if there's a key, Wi-Fi, and something new to send. */
