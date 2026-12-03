@@ -64,6 +64,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private var todayDate = ""
     private var lastSpeedTime = 0L
     private var idleSec = 0.0
+    private var driveSec = 0.0
+    private lateinit var driveText: TextView
 
     // Throttle sensors never read 0% when shut (the C1 sits around 12%), so we learn the
     // lowest value seen and count from there.
@@ -111,6 +113,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         todayDate = prefs.getString("todayDate", "") ?: ""
         todayKm = prefs.getFloat("todayKm", 0f).toDouble()
         idleSec = prefs.getFloat("idleSec", 0f).toDouble()
+        driveSec = prefs.getFloat("driveSec", 0f).toDouble()
         todayLitres = prefs.getFloat("todayLitres", 0f).toDouble()
         throttleMin = prefs.getInt("throttleMin", 100)
         fuel = FuelTracker(prefs)
@@ -259,6 +262,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
                     todayLitres += fuel.tick(r.rpm, r.loadPct, sp, hours)
                     // Engine running but not moving = idling.
                     if (sp == 0 && (r.rpm ?: 0) > 300) idleSec += hours * 3600
+                    // Moving = driving time.
+                    if (sp > 0) driveSec += hours * 3600
                 }
             }
             lastSpeedTime = now
@@ -779,6 +784,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             todayDate = d
             todayKm = 0.0
             idleSec = 0.0
+            driveSec = 0.0
             todayLitres = 0.0
             saveToday()
         }
@@ -786,7 +792,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     private fun saveToday() {
         prefs.edit().putString("todayDate", todayDate).putFloat("todayKm", todayKm.toFloat())
-            .putFloat("idleSec", idleSec.toFloat())
+            .putFloat("idleSec", idleSec.toFloat()).putFloat("driveSec", driveSec.toFloat())
             .putFloat("todayLitres", todayLitres.toFloat()).apply()
     }
 
@@ -794,16 +800,22 @@ class MainActivity : Activity(), ObdConnection.Listener {
         todayText.text = String.format(Locale.UK, "%.1f mi", todayKm * KM_TO_MI)
         val pounds = todayLitres * fuel.lastPricePence / 100
         costText.text = String.format(Locale.UK, "£%.2f", pounds)
-        val mins = (idleSec / 60).toInt()
-        idleText.text = if (mins >= 60) String.format(Locale.UK, "%dh %02dm", mins / 60, mins % 60) else "${mins}m"
+        idleText.text = hm(idleSec)
+        driveText.text = hm(driveSec)
+    }
+
+    private fun hm(sec: Double): String {
+        val mins = (sec / 60).toInt()
+        return if (mins >= 60) String.format(Locale.UK, "%dh %02dm", mins / 60, mins % 60) else "${mins}m"
     }
 
     private fun confirmResetToday() {
         AlertDialog.Builder(this)
-            .setTitle("Reset today's miles, idle time and fuel cost?")
+            .setTitle("Reset today's miles, drive time, idle time and fuel cost?")
             .setPositiveButton("Reset") { _, _ ->
                 todayKm = 0.0
                 idleSec = 0.0
+                driveSec = 0.0
                 todayLitres = 0.0
                 saveToday()
                 showToday()
@@ -836,6 +848,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         val row1 = tileRow(tiles)
         val row2 = tileRow(tiles)
         val row3 = tileRow(tiles)
+        val row4 = tileRow(tiles)
         todayText = tile(row1, "TODAY")
         (todayText.parent as View).setOnClickListener { confirmResetToday() }
         voltsText = tile(row1, "BATTERY")
@@ -851,6 +864,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             setOnClickListener { toggleTimer() }
             setOnLongClickListener { resetTimer(); true }
         }
+        driveText = tile(row4, "DRIVING TODAY")
         timerStart = prefs.getLong("timerStart", 0L)
         timerBanked = prefs.getLong("timerBanked", 0L)
         // The phone may have restarted since; elapsedRealtime resets then, so drop a stale start.
