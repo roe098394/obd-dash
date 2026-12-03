@@ -55,6 +55,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private lateinit var todayText: TextView
     private lateinit var statusText: TextView
     private lateinit var voiceButton: Button
+    private lateinit var hotspotButton: Button
+    private lateinit var batteryText: TextView
+    private var wifiUp = false
+    private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    private val uiHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val hotspotTimeout = Runnable { hotspotGaveUp() }
 
     private var obd: ObdConnection? = null
     private var connected = false
@@ -109,6 +115,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
             window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
         }
         buildUi()
+        Hotspot.load(prefs)
+        watchWifi()
+        val bat = registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        bat?.let { showBattery(it) }
 
         todayDate = prefs.getString("todayDate", "") ?: ""
         todayKm = prefs.getFloat("todayKm", 0f).toDouble()
@@ -177,6 +187,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
         obd?.stop()
         saveToday()
         try { unregisterReceiver(installReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
+        netCallback?.let {
+            try { (getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).unregisterNetworkCallback(it) } catch (_: Exception) {}
+        }
+        uiHandler.removeCallbacks(hotspotTimeout)
         super.onDestroy()
     }
 
@@ -594,7 +609,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 if (auto) "Auto-start with radio: ON (tap to turn off)" else "Auto-start with radio: OFF (tap to turn on)",
                 "Voice notes",
                 "Shift beep: " + prefs.getInt("shiftRpm", 3000).let { if (it == 0) "off" else "$it rpm" },
-                "Auto-cancel USB pop-up: " + if (UsbPopupService.isOn(this)) "ON" else "OFF (tap to set up)",
+                "Auto-tap helper (USB pop-up + hotspot): " + if (UsbPopupService.isOn(this)) "ON" else "OFF (tap to set up)",
                 "Check for app update",
                 "Dongle log (for fixing problems)",
             )) { _, i ->
@@ -618,9 +633,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     private fun usbPopupSettings() {
         AlertDialog.Builder(this)
-            .setTitle("Auto-cancel USB pop-up")
+            .setTitle("Auto-tap helper")
             .setMessage("On the next screen, find \"C1 Dash USB pop-up\" (it may be under Downloaded apps or Installed services) and switch it on. " +
-                "After that, the \"Transfer files / Charge only\" pop-up is cancelled for you when you plug into the car.")
+                "After that, the \"Transfer files / Charge only\" pop-up is cancelled for you when you plug into the car, " +
+                "and the Hotspot button joins your iPhone hotspot without you tapping anything.")
             .setPositiveButton("Open settings") { _, _ -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             .setNegativeButton("Cancel", null)
             .show()
@@ -878,6 +894,145 @@ class MainActivity : Activity(), ObdConnection.Listener {
             .show()
     }
 
+    // ---------- Phone battery ----------
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = showBattery(intent)
+    }
+
+    private fun showBattery(i: Intent) {
+        val level = i.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+        val scale = i.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100)
+        if (level < 0 || scale <= 0) return
+        val pct = level * 100 / scale
+        val status = i.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == android.os.BatteryManager.BATTERY_STATUS_FULL
+        batteryText.text = (if (charging) "\u26A1" else "") + "$pct%"
+        batteryText.setTextColor(
+            when {
+                pct <= 15 && !charging -> GaugeView.RED
+                pct <= 30 && !charging -> Look.AMBER
+                else -> Color.WHITE
+            }
+        )
+    }
+
+    // ---------- iPhone hotspot ----------
+
+    private fun watchWifi() {
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val req = android.net.NetworkRequest.Builder()
+            .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                uiHandler.post { setWifi(true) }
+            }
+            override fun onLost(network: android.net.Network) {
+                uiHandler.post { setWifi(false) }
+            }
+        }
+        try {
+            cm.registerNetworkCallback(req, cb)
+            netCallback = cb
+        } catch (_: Exception) {}
+    }
+
+    private fun setWifi(up: Boolean) {
+        wifiUp = up
+        if (up && Hotspot.pending) {
+            Hotspot.pendingUntil = 0L
+            uiHandler.removeCallbacks(hotspotTimeout)
+            UsbPopupService.closeWifiScreen()
+            statusText.text = "Connected to the hotspot"
+        }
+        updateHotspotButton()
+    }
+
+    private fun updateHotspotButton() {
+        if (!::hotspotButton.isInitialized) return
+        (hotspotButton.background as? BevelDrawable)?.indicator = when {
+            wifiUp -> Look.GREEN
+            Hotspot.pending -> Look.AMBER
+            else -> Look.OFF
+        }
+        hotspotButton.text = when {
+            wifiUp -> "Hotspot \u2713"
+            Hotspot.pending -> "Hotspot\u2026"
+            else -> "Hotspot"
+        }
+    }
+
+    private fun hotspotPressed() {
+        if (Hotspot.ssid.isEmpty()) {
+            hotspotSetup(connectAfter = true)
+            return
+        }
+        if (wifiUp) {
+            statusText.text = "Already on Wi-Fi. Hold the Hotspot button to change the iPhone's name or password."
+            return
+        }
+        Hotspot.suggest(this, prefs)
+        Hotspot.scan(this)
+        Hotspot.pendingUntil = System.currentTimeMillis() + 30_000
+        uiHandler.removeCallbacks(hotspotTimeout)
+        uiHandler.postDelayed(hotspotTimeout, 30_000)
+        updateHotspotButton()
+        statusText.text = if (UsbPopupService.isOn(this)) "Looking for ${Hotspot.ssid}…"
+            else "Tap ${Hotspot.ssid} in the list (turn on the auto-tap helper in Setup to skip this)"
+        val panel = if (Build.VERSION.SDK_INT >= 29) Intent(Settings.Panel.ACTION_WIFI) else Intent(Settings.ACTION_WIFI_SETTINGS)
+        try {
+            startActivity(panel)
+        } catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) } catch (_: Exception) {}
+        }
+    }
+
+    private fun hotspotGaveUp() {
+        if (wifiUp) return
+        Hotspot.pendingUntil = 0L
+        updateHotspotButton()
+        statusText.text = "Couldn't find ${Hotspot.ssid}. Open Personal Hotspot on the iPhone and try again."
+        if (ttsReady) tts?.speak("Can't find the hotspot. Open Personal Hotspot on the iPhone.",
+            android.speech.tts.TextToSpeech.QUEUE_ADD, null, "hotspot")
+    }
+
+    private fun hotspotSetup(connectAfter: Boolean) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20f), dp(8f), dp(20f), 0)
+        }
+        val name = android.widget.EditText(this).apply {
+            setText(Hotspot.ssid)
+            hint = "e.g. Mark's iPhone"
+            setSingleLine()
+        }
+        val pass = android.widget.EditText(this).apply {
+            setText(Hotspot.password)
+            hint = "Hotspot password"
+            setSingleLine()
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
+        box.addView(TextView(this).apply { text = "iPhone hotspot name (iPhone: Settings > General > About > Name)" })
+        box.addView(name)
+        box.addView(TextView(this).apply { text = "Password (iPhone: Settings > Personal Hotspot)" })
+        box.addView(pass)
+        AlertDialog.Builder(this)
+            .setTitle("iPhone hotspot")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val n = name.text.toString().trim()
+                if (n.isEmpty()) return@setPositiveButton
+                prefs.edit().putString(Hotspot.KEY_SSID, n).putString(Hotspot.KEY_PASS, pass.text.toString()).apply()
+                Hotspot.forgetSuggestion(prefs)
+                Hotspot.load(prefs)
+                if (connectAfter) hotspotPressed()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     // ---------- UI ----------
 
     private fun dp(v: Float): Int =
@@ -940,6 +1095,14 @@ class MainActivity : Activity(), ObdConnection.Listener {
             setPadding(dp(6f), 0, dp(14f), 0)
         }
         bar.addView(clockText)
+        batteryText = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, dp(14f), 0)
+            text = "--%"
+        }
+        bar.addView(batteryText)
         statusText = TextView(this).apply {
             setTextColor(GaugeView.GREY)
             textSize = 15f
@@ -961,7 +1124,19 @@ class MainActivity : Activity(), ObdConnection.Listener {
         bar.addView(button("Setup") { setupMenu() })
         root.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52f)))
 
-        setContentView(root)
+        // Hotspot button sits in the top-left corner, over the empty corner of the rev dial.
+        val frame = android.widget.FrameLayout(this)
+        frame.addView(root)
+        hotspotButton = button("Hotspot") { hotspotPressed() }
+        hotspotButton.textSize = 14f
+        hotspotButton.setPadding(dp(14f), 0, dp(14f), dp(4f))
+        hotspotButton.setOnLongClickListener { hotspotSetup(connectAfter = false); true }
+        frame.addView(hotspotButton, android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, dp(44f), Gravity.TOP or Gravity.START
+        ).apply { setMargins(dp(10f), dp(8f), 0, 0) })
+        updateHotspotButton()
+
+        setContentView(frame)
     }
 
     private fun tileRow(parent: LinearLayout): LinearLayout {
