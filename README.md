@@ -6,6 +6,8 @@ Android dashboard for the 2007 Citroën C1, built for the Huawei P30 Pro mirrore
 - Shows speed (mph), revs, coolant, intake air, engine load, throttle and battery voltage.
 - Today's miles, worked out from speed, resets itself at midnight (or with **Reset today**).
 - **Faults** reads stored fault codes and can clear them (ignition on, engine off).
+- **Turbo** button plays a sporty V8-style engine sound through the media audio (Bluetooth speaker) that follows the revs, with a turbo "pssh" when you lift off at high revs. Tap again to stop; amber line = on.
+- **Send miles to stats page** (Setup): with a GitHub key (fine-grained, Contents read & write on obd-dash), today's miles, drive/idle time and fuel go to `days/YYYY-MM-DD.json` on the `stats` branch when the engine goes off and every 10 minutes while driving. A scheduled job copies them onto the Daily stats page. The `stats` branch never triggers a build.
 - **Wi-Fi symbol** button (top-left) joins the iPhone's Personal Hotspot: first press asks for its name and password (hold to change). With the auto-tap helper on (Setup), it switches Wi-Fi on, taps the hotspot and types the password itself. Green = on Wi-Fi, amber = looking.
 - Phone battery percentage next to the clock (⚡ when charging).
 - Landscape, full screen, keeps the screen awake, reconnects on its own.

@@ -24,6 +24,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.text.SimpleDateFormat
@@ -120,6 +121,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
     private lateinit var updater: Updater
     private var lastSave = 0L
+    private val engine = EngineSound()
+    private lateinit var turboButton: Button
+    private var lastStatsSend = 0L
+    private var lastSentKm = -1.0
 
     private val prefs by lazy { getSharedPreferences("dash", Context.MODE_PRIVATE) }
 
@@ -167,6 +172,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         }
         checkNewDay()
         showToday()
+        if (prefs.getBoolean("turbo", false)) setTurbo(true)
 
         updater = Updater(this)
         val filter = IntentFilter(Updater.ACTION_INSTALL)
@@ -214,6 +220,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         releaseLandscape()
         if (::fuel.isInitialized) fuel.save()
         tts?.shutdown()
+        engine.stop()
         clockHandler.removeCallbacks(clockTick)
         obd?.stop()
         saveToday()
@@ -285,6 +292,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     override fun onStatus(text: String, connected: Boolean) {
         if (connected && !this.connected) unlockIfTrusted()
+        if (!connected && this.connected) {
+            engine.rpm = 0f
+            sendStats(force = true)   // engine off / end of a drive: send the day's miles
+        }
         this.connected = connected
         statusText.text = if (connected && text == "Connected") "Connected  ●" else text
         statusText.setTextColor(if (connected) GREEN else GaugeView.GREY)
@@ -327,6 +338,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
         }
         checkWarnings(r)
         shiftBeep(r)
+        engine.update(r.rpm, r.loadPct, r.throttlePct)
+        if (now - lastStatsSend > 10 * 60_000) sendStats(force = false)
     }
 
     /**
@@ -654,6 +667,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 "Shift beep: " + prefs.getInt("shiftRpm", 3000).let { if (it == 0) "off" else "$it rpm" },
                 "Auto-tap helper (USB pop-up + hotspot): " + if (UsbPopupService.isOn(this)) "ON" else "OFF (tap to set up)",
                 "Check for app update",
+                "Send miles to stats page: " + if (StatsUpload.hasToken(prefs)) "ON" else "OFF (tap to add key)",
                 "Dongle log (for fixing problems)",
             )) { _, i ->
                 when (i) {
@@ -663,6 +677,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                     3 -> chooseShiftRpm()
                     4 -> usbPopupSettings()
                     5 -> checkForUpdate(quiet = false)
+                    6 -> statsSettings()
                     else -> AlertDialog.Builder(this)
                         .setTitle("Dongle log")
                         .setMessage(ObdConnection.log())
@@ -887,6 +902,59 @@ class MainActivity : Activity(), ObdConnection.Listener {
         }
     }
 
+    // ---------- Daily stats page (send miles to GitHub) ----------
+
+    private fun statsJson(): org.json.JSONObject = org.json.JSONObject()
+        .put("date", todayDate)
+        .put("miles", Math.round(todayKm * KM_TO_MI * 10) / 10.0)
+        .put("driveMins", (driveSec / 60).toInt())
+        .put("idleMins", (idleSec / 60).toInt())
+        .put("fuelLitres", Math.round(todayLitres * 100) / 100.0)
+        .put("fuelCost", Math.round(todayLitres * fuel.lastPricePence) / 100.0)
+        .put("updated", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.UK).format(Date()))
+
+    /** Sends today's car numbers if there's a key, Wi-Fi, and something new to send. */
+    private fun sendStats(force: Boolean) {
+        lastStatsSend = SystemClock.elapsedRealtime()
+        if (!StatsUpload.hasToken(prefs) || !wifiUp || todayDate.isEmpty()) return
+        if (!force && Math.abs(todayKm - lastSentKm) < 0.05) return
+        val km = todayKm
+        StatsUpload.send(prefs, todayDate, statsJson()) { ok, _ -> if (ok) lastSentKm = km }
+    }
+
+    private fun statsSettings() {
+        val box = EditText(this).apply {
+            hint = "GitHub key (starts github_pat_)"
+            setSingleLine()
+            setText(prefs.getString(StatsUpload.KEY_TOKEN, ""))
+        }
+        val last = prefs.getString(StatsUpload.KEY_RESULT, "Not sent yet")
+        AlertDialog.Builder(this)
+            .setTitle("Send miles to the stats page")
+            .setMessage("When the engine goes off (and every 10 minutes while driving), today's miles, drive time and fuel go to your Daily stats page over the hotspot.\n\nLast send: $last")
+            .setView(box)
+            .setPositiveButton("Save & send now") { _, _ ->
+                prefs.edit().putString(StatsUpload.KEY_TOKEN, box.text.toString().trim()).apply()
+                if (!wifiUp) { statusText.text = "Key saved. It'll send once on the hotspot"; return@setPositiveButton }
+                statusText.text = "Sending today's miles…"
+                StatsUpload.send(prefs, todayDate.ifEmpty { dateNow() }, statsJson()) { ok, msg ->
+                    statusText.text = if (ok) "Stats page: miles sent" else "Stats page: $msg"
+                    if (ok) lastSentKm = todayKm
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---------- Turbo (engine sound) ----------
+
+    private fun setTurbo(on: Boolean) {
+        if (on) engine.start() else engine.stop()
+        prefs.edit().putBoolean("turbo", on).apply()
+        (turboButton.background as? BevelDrawable)?.indicator = if (on) Look.AMBER else Look.GREEN
+        turboButton.invalidate()
+    }
+
     // ---------- Today's mileage ----------
 
     private fun dateNow(): String = SimpleDateFormat("yyyy-MM-dd", Locale.UK).format(Date())
@@ -894,6 +962,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private fun checkNewDay() {
         val d = dateNow()
         if (d != todayDate) {
+            if (todayDate.isNotEmpty() && todayKm > 0.05) sendStats(force = true)
             todayDate = d
             todayKm = 0.0
             idleSec = 0.0
@@ -983,7 +1052,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     private fun setWifi(up: Boolean) {
+        val wasUp = wifiUp
         wifiUp = up
+        if (up && !wasUp && ::fuel.isInitialized && lastSentKm >= 0 && Math.abs(todayKm - lastSentKm) >= 0.05) sendStats(force = true)
         if (up && Hotspot.pending) {
             Hotspot.pendingUntil = 0L
             uiHandler.removeCallbacks(hotspotTimeout)
@@ -1169,6 +1240,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
         bar.addView(button("Maps") { openMaps() })
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
+        turboButton = button("Turbo") { setTurbo(!engine.isOn) }
+        bar.addView(turboButton)
         bar.addView(button("Setup") { setupMenu() })
         root.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52f)))
 
