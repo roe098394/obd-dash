@@ -360,7 +360,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private fun holdLandscape() {
         if (landscapeHold != null || !Settings.canDrawOverlays(this)) return
         val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+            else WindowManager.LayoutParams.TYPE_PHONE
         val lp = WindowManager.LayoutParams(1, 1, type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             android.graphics.PixelFormat.TRANSLUCENT).apply {
