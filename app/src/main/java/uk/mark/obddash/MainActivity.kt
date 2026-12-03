@@ -122,6 +122,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private lateinit var updater: Updater
     private var lastSave = 0L
     private val engine = EngineSound()
+    private val radio by lazy { Radio(prefs) }
+    private lateinit var radioButton: Button
     private lateinit var turboButton: Button
     private var lastStatsSend = 0L
     private var lastSentKm = -1.0
@@ -221,6 +223,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         if (::fuel.isInitialized) fuel.save()
         tts?.shutdown()
         engine.stop()
+        radio.stop()
         clockHandler.removeCallbacks(clockTick)
         obd?.stop()
         saveToday()
@@ -667,6 +670,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 "Shift beep: " + prefs.getInt("shiftRpm", 3000).let { if (it == 0) "off" else "$it rpm" },
                 "Auto-tap helper (USB pop-up + hotspot): " + if (UsbPopupService.isOn(this)) "ON" else "OFF (tap to set up)",
                 "Check for app update",
+                "Radio station: " + (radio.station?.name ?: "none (tap to choose)"),
                 "Send miles to stats page: " + if (StatsUpload.hasToken(prefs)) "ON" else "OFF (tap to add key)",
                 "Dongle log (for fixing problems)",
             )) { _, i ->
@@ -677,7 +681,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
                     3 -> chooseShiftRpm()
                     4 -> usbPopupSettings()
                     5 -> checkForUpdate(quiet = false)
-                    6 -> statsSettings()
+                    6 -> chooseStation(playAfter = false)
+                    7 -> statsSettings()
                     else -> AlertDialog.Builder(this)
                         .setTitle("Dongle log")
                         .setMessage(ObdConnection.log())
@@ -953,6 +958,66 @@ class MainActivity : Activity(), ObdConnection.Listener {
         prefs.edit().putBoolean("turbo", on).apply()
         (turboButton.background as? BevelDrawable)?.indicator = if (on) Look.AMBER else Look.GREEN
         turboButton.invalidate()
+    }
+
+    // ---------- Radio ----------
+
+    private fun radioPressed() {
+        if (radio.playing) {
+            radio.stop()
+            statusText.text = "Radio off"
+            showRadio()
+            return
+        }
+        if (radio.station == null) { chooseStation(playAfter = true); return }
+        if (!wifiUp) statusText.text = "Radio needs the hotspot. Trying anyway…"
+        radio.play { msg -> statusText.text = msg; showRadio() }
+        showRadio()
+    }
+
+    private fun showRadio() {
+        if (!::radioButton.isInitialized) return
+        (radioButton.background as? BevelDrawable)?.indicator = if (radio.playing) Look.AMBER else Look.GREEN
+        radioButton.invalidate()
+    }
+
+    /** Type a station name, pick from what's found, and it's saved for the Radio button. */
+    private fun chooseStation(playAfter: Boolean) {
+        val box = EditText(this).apply {
+            hint = "Station name, e.g. Metro Radio"
+            setSingleLine()
+            setText(radio.station?.name ?: "")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Radio station")
+            .setMessage("Now: " + (radio.station?.name ?: "none chosen") + "\n\nType a station's name and tap Search.")
+            .setView(box)
+            .setPositiveButton("Search") { _, _ ->
+                val q = box.text.toString().trim()
+                if (q.isEmpty()) return@setPositiveButton
+                statusText.text = "Looking for \"$q\"…"
+                radio.search(q) { list, err ->
+                    when {
+                        list == null -> statusText.text = "Couldn't search for stations ($err). Check the hotspot."
+                        list.isEmpty() -> statusText.text = "No station found called \"$q\""
+                        else -> {
+                            statusText.text = "Pick a station"
+                            AlertDialog.Builder(this)
+                                .setTitle("Pick a station")
+                                .setItems(list.map { it.name }.toTypedArray()) { _, i ->
+                                    radio.choose(list[i])
+                                    statusText.text = "Radio station: ${list[i].name}"
+                                    if (playAfter || radio.playing) radio.play { msg -> statusText.text = msg; showRadio() }
+                                    showRadio()
+                                }
+                                .setNegativeButton("Cancel", null)
+                                .show()
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // ---------- Today's mileage ----------
@@ -1240,6 +1305,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
         bar.addView(button("Maps") { openMaps() })
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
+        radioButton = button("Radio") { radioPressed() }
+        radioButton.setOnLongClickListener { chooseStation(playAfter = false); true }
+        bar.addView(radioButton)
         turboButton = button("Turbo") { setTurbo(!engine.isOn) }
         bar.addView(turboButton)
         bar.addView(button("Setup") { setupMenu() })
@@ -1322,7 +1390,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 }
                 false
             }
-            setPadding(dp(18f), 0, dp(18f), dp(4f))
+            setPadding(dp(11f), 0, dp(11f), dp(4f))  // narrow enough for 7 buttons in the bottom bar
             setOnClickListener { onClick() }
         }.also { b ->
             b.layoutParams = LinearLayout.LayoutParams(
