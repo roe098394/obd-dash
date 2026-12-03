@@ -6,7 +6,7 @@ Android dashboard for the 2007 Citroën C1, built for the Huawei P30 Pro mirrore
 - Shows speed (mph), revs, coolant, intake air, engine load, throttle and battery voltage.
 - Today's miles, worked out from speed, resets itself at midnight (or with **Reset today**).
 - **Faults** reads stored fault codes and can clear them (ignition on, engine off).
-- **Hotspot** button (top-left) joins the iPhone's Personal Hotspot: first press asks for its name and password (hold to change). With the auto-tap helper on (Setup), it switches Wi-Fi on, taps the hotspot and types the password itself. Green = on Wi-Fi, amber = looking.
+- **Wi-Fi symbol** button (top-left) joins the iPhone's Personal Hotspot: first press asks for its name and password (hold to change). With the auto-tap helper on (Setup), it switches Wi-Fi on, taps the hotspot and types the password itself. Green = on Wi-Fi, amber = looking.
 - Phone battery percentage next to the clock (⚡ when charging).
 - Landscape, full screen, keeps the screen awake, reconnects on its own.
 

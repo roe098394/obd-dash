@@ -56,6 +56,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private lateinit var statusText: TextView
     private lateinit var voiceButton: Button
     private lateinit var hotspotButton: Button
+    private lateinit var wifiIcon: WifiIconDrawable
     private lateinit var batteryText: TextView
     private var wifiUp = false
     private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
@@ -636,7 +637,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             .setTitle("Auto-tap helper")
             .setMessage("On the next screen, find \"C1 Dash USB pop-up\" (it may be under Downloaded apps or Installed services) and switch it on. " +
                 "After that, the \"Transfer files / Charge only\" pop-up is cancelled for you when you plug into the car, " +
-                "and the Hotspot button joins your iPhone hotspot without you tapping anything.")
+                "and the Wi-Fi button joins your iPhone hotspot without you tapping anything.")
             .setPositiveButton("Open settings") { _, _ -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             .setNegativeButton("Cancel", null)
             .show()
@@ -957,9 +958,14 @@ class MainActivity : Activity(), ObdConnection.Listener {
             Hotspot.pending -> Look.AMBER
             else -> Look.OFF
         }
-        hotspotButton.text = when {
-            wifiUp -> "Hotspot \u2713"
-            Hotspot.pending -> "Hotspot\u2026"
+        wifiIcon.color = when {
+            wifiUp -> Look.GREEN
+            Hotspot.pending -> Look.AMBER
+            else -> Color.WHITE
+        }
+        hotspotButton.contentDescription = when {
+            wifiUp -> "Hotspot connected"
+            Hotspot.pending -> "Looking for hotspot"
             else -> "Hotspot"
         }
     }
@@ -970,7 +976,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             return
         }
         if (wifiUp) {
-            statusText.text = "Already on Wi-Fi. Hold the Hotspot button to change the iPhone's name or password."
+            statusText.text = "Already on Wi-Fi. Hold the Wi-Fi button to change the iPhone's name or password."
             return
         }
         Hotspot.suggest(this, prefs)
@@ -1127,8 +1133,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
         // Hotspot button sits in the top-left corner, over the empty corner of the rev dial.
         val frame = android.widget.FrameLayout(this)
         frame.addView(root)
-        hotspotButton = button("Hotspot") { hotspotPressed() }
-        hotspotButton.textSize = 14f
+        hotspotButton = button("") { hotspotPressed() }
+        wifiIcon = WifiIconDrawable(resources.displayMetrics.density)
+        hotspotButton.setCompoundDrawablesWithIntrinsicBounds(wifiIcon, null, null, null)
+        hotspotButton.compoundDrawablePadding = 0
+        hotspotButton.minWidth = 0
+        hotspotButton.minimumWidth = 0
         hotspotButton.setPadding(dp(14f), 0, dp(14f), dp(4f))
         hotspotButton.setOnLongClickListener { hotspotSetup(connectAfter = false); true }
         frame.addView(hotspotButton, android.widget.FrameLayout.LayoutParams(

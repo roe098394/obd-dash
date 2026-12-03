@@ -117,3 +117,41 @@ class BevelDrawable(private val density: Float, indicator: Int? = null) : Drawab
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
+
+/** Wi-Fi symbol: a dot with three arcs fanning up from it. */
+class WifiIconDrawable(private val density: Float) : Drawable() {
+    var color: Int = 0xFFFFFFFF.toInt()
+        set(value) { field = value; invalidateSelf() }
+    private val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+    override fun getIntrinsicWidth() = (26 * density).toInt()
+    override fun getIntrinsicHeight() = (22 * density).toInt()
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val w = b.width().toFloat()
+        val h = b.height().toFloat()
+        val cx = b.left + w / 2f
+        val cy = b.top + h * 0.92f          // fan point near the bottom
+        val stroke = w * 0.10f
+        arc.strokeWidth = stroke
+        arc.color = color
+        dot.color = color
+        canvas.drawCircle(cx, cy - stroke * 0.5f, stroke * 0.85f, dot)
+        val maxR = (h * 0.92f - stroke / 2f).coerceAtMost(w / 2f / 0.72f)
+        for (i in 1..3) {
+            val r = maxR * i / 3f
+            val oval = RectF(cx - r, cy - r, cx + r, cy + r)
+            canvas.drawArc(oval, 225f, 90f, false, arc)
+        }
+    }
+
+    override fun setAlpha(alpha: Int) { arc.alpha = alpha; dot.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) { arc.colorFilter = colorFilter; dot.colorFilter = colorFilter }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
