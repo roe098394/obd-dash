@@ -156,6 +156,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     override fun onResume() {
         super.onResume()
         requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        releaseLandscape()
         clockHandler.removeCallbacks(clockTick)
         clockTick.run()
         hideSystemBars()
@@ -169,6 +170,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     override fun onDestroy() {
+        releaseLandscape()
         if (::fuel.isInitialized) fuel.save()
         tts?.shutdown()
         clockHandler.removeCallbacks(clockTick)
@@ -335,17 +337,46 @@ class MainActivity : Activity(), ObdConnection.Listener {
             statusText.text = "Couldn't open Delm8"
             return
         }
+        holdLandscape()
         startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     private fun openMaps() {
         val i = packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
             ?: Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q="))
+        holdLandscape()
         try {
             startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: Exception) {
+            releaseLandscape()
             statusText.text = "Couldn't find Google Maps on this phone – is it installed?"
         }
+    }
+
+    // An invisible 1-pixel overlay that asks for landscape keeps the whole phone sideways,
+    // so other apps opened from the dash (like Google Maps) stay in landscape too.
+    private var landscapeHold: View? = null
+
+    private fun holdLandscape() {
+        if (landscapeHold != null || !Settings.canDrawOverlays(this)) return
+        val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+        val lp = WindowManager.LayoutParams(1, 1, type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            android.graphics.PixelFormat.TRANSLUCENT).apply {
+            screenOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+        val v = View(applicationContext)
+        try {
+            (applicationContext.getSystemService(WINDOW_SERVICE) as WindowManager).addView(v, lp)
+            landscapeHold = v
+        } catch (_: Exception) { }
+    }
+
+    private fun releaseLandscape() {
+        val v = landscapeHold ?: return
+        landscapeHold = null
+        try { (applicationContext.getSystemService(WINDOW_SERVICE) as WindowManager).removeView(v) } catch (_: Exception) { }
     }
 
     private fun isCharging(): Boolean {
