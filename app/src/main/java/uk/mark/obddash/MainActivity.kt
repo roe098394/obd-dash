@@ -84,8 +84,30 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private val lastSaid = HashMap<String, Long>()
     private var lastRpm = 0
     private var lastBeep = 0L
-    private val beeper by lazy {
-        try { android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 90) } catch (e: Exception) { null }
+    /** Loud double beep at full volume, made in code so it isn't limited like the system beep. */
+    private val beeper: android.media.AudioTrack? by lazy {
+        try {
+            val rate = 44100
+            fun beep(ms: Int) = ShortArray(rate * ms / 1000) { i ->
+                // Square-ish wave at 2 kHz: cuts through road noise much better than a soft sine.
+                val v = Math.sin(2 * Math.PI * 2000 * i / rate)
+                val edge = minOf(i, rate * ms / 1000 - i).coerceAtMost(200) / 200.0  // tiny fade, no clicks
+                ((if (v >= 0) 1.0 else -1.0) * 32000 * edge).toInt().toShort()
+            }
+            val gap = ShortArray(rate * 80 / 1000)
+            val pcm = beep(180) + gap + beep(180)
+            android.media.AudioTrack.Builder()
+                .setAudioAttributes(android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                .setAudioFormat(android.media.AudioFormat.Builder()
+                    .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(rate)
+                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO).build())
+                .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(pcm.size * 2)
+                .build().apply { write(pcm, 0, pcm.size); setVolume(1f) }
+        } catch (e: Exception) { null }
     }
 
     private lateinit var clockText: TextView
@@ -497,9 +519,15 @@ class MainActivity : Activity(), ObdConnection.Listener {
         val now = SystemClock.elapsedRealtime()
         if (at > 0 && lastRpm < at && rpm >= at && (r.speedKmh ?: 0) > 5 && now - lastBeep > 3000) {
             lastBeep = now
-            beeper?.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 150)
+            playShiftBeep()
         }
         lastRpm = rpm
+    }
+
+    private fun playShiftBeep() {
+        try {
+            beeper?.let { it.stop(); it.reloadStaticData(); it.play() }
+        } catch (e: Exception) { }
     }
 
     private fun chooseShiftRpm() {
@@ -510,6 +538,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             .setTitle("Beep to change up at")
             .setSingleChoiceItems(names, current) { d, i ->
                 prefs.edit().putInt("shiftRpm", options[i]).apply()
+                if (options[i] > 0) playShiftBeep()
                 d.dismiss()
             }
             .show()
