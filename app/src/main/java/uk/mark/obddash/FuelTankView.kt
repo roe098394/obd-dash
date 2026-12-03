@@ -89,13 +89,13 @@ class FuelTankView(context: Context) : View(context) {
         val handleH = canH * 0.2f
         val bodyT = areaT + handleH
         val corner = canW * 0.12f
-        val stroke = min(w, h) * 0.022f
+        val stroke = min(w, h) * 0.04f
         body.reset()
         body.addRoundRect(RectF(canL, bodyT, canR, areaB), corner, corner, Path.Direction.CW)
 
-        // Faint red tint inside the can so it reads as a red can.
+        // Solid dark inside, so the fuel stands out clearly in bright sun.
         p.style = Paint.Style.FILL
-        p.color = 0x33D7261E
+        p.color = 0xFF0A0C10.toInt()
         c.drawPath(body, p)
 
         // Fuel, clipped to the can.
@@ -108,8 +108,9 @@ class FuelTankView(context: Context) : View(context) {
             val surfaceY = inB - (inB - inT) * shownLevel
             val t = now / 1000.0
             val amp = canH * 0.025f + abs(tiltSpeed) * canH * 0.02f
-            val light = if (low) 0xFFFFC24D.toInt() else 0xFF7CEB8A.toInt()
-            val dark = if (low) 0xFFC86A00.toInt() else 0xFF1C8A3A.toInt()
+            // Solid, bright colours (no fade to dark) so the level is easy to read in daylight.
+            val light = if (low) 0xFFFFD400.toInt() else 0xFF5CFF6E.toInt()
+            val dark = if (low) 0xFFFF9F00.toInt() else 0xFF22D63F.toInt()
 
             val steps = 28
             path.reset()
@@ -127,22 +128,28 @@ class FuelTankView(context: Context) : View(context) {
             p.shader = LinearGradient(0f, surfaceY, 0f, inB, light, dark, Shader.TileMode.CLAMP)
             c.drawPath(path, p)
             p.shader = null
+            // Bright white line along the fuel surface.
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = stroke * 0.6f
+            p.color = Color.WHITE
+            path.reset()
+            for (i in 0..steps) {
+                val x = canL + canW * i / steps
+                val across = (i.toFloat() / steps) - 0.5f
+                val wave = sin(t * 2.6 + i * 0.5).toFloat() * amp + sin(t * 1.7 - i * 0.3).toFloat() * amp * 0.5f
+                val y = surfaceY + wave + across * tilt * canH * 0.45f
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            c.drawPath(path, p)
+            p.style = Paint.Style.FILL
             c.restore()
         }
 
-        // The X pressed into the side.
+        // Bold, solid red can outline.
         p.style = Paint.Style.STROKE
         p.strokeCap = Paint.Cap.ROUND
-        p.strokeWidth = stroke * 0.7f
-        p.color = 0x66FF8A80
-        val xi = canW * 0.2f
-        c.drawLine(canL + xi, bodyT + xi, canR - xi, areaB - xi, p)
-        c.drawLine(canR - xi, bodyT + xi, canL + xi, areaB - xi, p)
-
-        // Red can outline.
         p.strokeWidth = stroke
-        p.shader = LinearGradient(canL, 0f, canR, 0f,
-            intArrayOf(0xFFB01810.toInt(), 0xFFFF5A4A.toInt(), 0xFF9A140D.toInt()), null, Shader.TileMode.CLAMP)
+        p.color = 0xFFFF2A1A.toInt()
         c.drawPath(body, p)
 
         // Handle: a rounded loop on the top-left.
