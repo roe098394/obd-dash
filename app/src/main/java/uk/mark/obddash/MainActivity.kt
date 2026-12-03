@@ -258,7 +258,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             return
         }
         obd?.stop()
-        obd = ObdConnection(ad, addr, this) { isCharging() }.also { it.start() }
+        obd = ObdConnection(ad, addr, this) { isCharging() }.also { it.fastRevs = turboRevs(); it.start() }
     }
 
     @SuppressLint("MissingPermission")
@@ -954,8 +954,13 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     // ---------- Turbo (engine sound) ----------
 
+    /** While Turbo is on, revs go from the dongle straight to the sound, skipping the screen. */
+    private fun turboRevs(): ((Int) -> Unit)? =
+        if (engine.isOn) { rpm -> engine.feedRpm(rpm) } else null
+
     private fun setTurbo(on: Boolean) {
         if (on) engine.start() else engine.stop()
+        obd?.fastRevs = turboRevs()
         prefs.edit().putBoolean("turbo", on).apply()
         (turboButton.background as? BevelDrawable)?.indicator = if (on) Look.AMBER else Look.GREEN
         turboButton.invalidate()

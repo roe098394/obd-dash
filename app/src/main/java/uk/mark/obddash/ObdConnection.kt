@@ -43,6 +43,8 @@ class ObdConnection(
     @Volatile private var running = false
     @Volatile private var wantCodes = false
     @Volatile private var wantClear = false
+    /** Set while Turbo is on: revs go straight to the engine sound, read twice as often. */
+    @Volatile var fastRevs: ((Int) -> Unit)? = null
     private var socket: BluetoothSocket? = null
     private var thread: Thread? = null
     private lateinit var inp: InputStream
@@ -223,20 +225,21 @@ class ObdConnection(
             }
 
             r.speedKmh = pid(0x0D)?.let { it[0] }
-            r.rpm = pid(0x0C)?.let { if (it.size >= 2) (it[0] * 256 + it[1]) / 4 else null }
+            r.rpm = readRpm()
+            val fast = fastRevs != null
             // Load is used for the fuel estimate, so read it often.
             if (cycle % 2 == 1) r.loadPct = pid(0x04)?.let { it[0] * 100 / 255 }
-            if (cycle % 5 == 0) {
-                r.coolantC = pid(0x05)?.let { it[0] - 40 }
-                r.throttlePct = pid(0x11)?.let { it[0] * 100 / 255 }
-            }
+            // Turbo on: a second revs reading mid-cycle so the sound keeps up with your foot.
+            if (fast) readRpm()?.let { r.rpm = it }
+            if (cycle % 5 == 0) r.coolantC = pid(0x05)?.let { it[0] - 40 }
+            if (cycle % 5 == 0 || (fast && cycle % 2 == 0)) r.throttlePct = pid(0x11)?.let { it[0] * 100 / 255 }
             // Once per connection, as soon as the car is answering, check for fault codes.
             if (!autoChecked && r.rpm != null) {
                 autoChecked = true
                 val codes = readCodes()
                 post { listener.onAutoCodes(codes) }
             }
-            if (cycle % 2 == 0) {
+            if (cycle % (if (fast) 6 else 2) == 0) {
                 r.volts = Regex("(\\d{1,2}\\.\\d)V").find(clean(cmd("ATRV")))?.groupValues?.get(1)?.toFloatOrNull()
             }
             // Car stopped answering (ECU dropped the session): find the protocol again.
@@ -287,6 +290,12 @@ class ObdConnection(
 
     private fun clean(s: String): String =
         s.uppercase().replace("SEARCHING...", "").replace(" ", "").trim()
+
+    private fun readRpm(): Int? {
+        val v = pid(0x0C)?.let { if (it.size >= 2) (it[0] * 256 + it[1]) / 4 else null }
+        if (v != null) fastRevs?.invoke(v)
+        return v
+    }
 
     private fun pid(p: Int): IntArray? {
         val hexPid = "%02X".format(p)

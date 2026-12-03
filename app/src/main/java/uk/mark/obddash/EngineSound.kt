@@ -30,6 +30,8 @@ class EngineSound {
 
     val isOn: Boolean get() = running
 
+    private companion object { const val LEAD_S = 0.25f }
+
     fun start() {
         if (running) return
         running = true
@@ -40,9 +42,29 @@ class EngineSound {
         running = false
     }
 
+    private var prevRpm = 0f
+    private var prevAt = 0L
+
+    /**
+     * A fresh revs reading. The dongle is slow, so the sound runs slightly ahead along the way the
+     * revs are heading, which cancels out most of the delay.
+     */
+    fun feedRpm(now: Int) {
+        val t = System.nanoTime()
+        val dt = (t - prevAt) / 1e9f
+        val v = now.toFloat()
+        rpm = if (prevAt != 0L && dt in 0.05f..1.0f) {
+            val rate = (v - prevRpm) / dt                       // rpm per second
+            (v + rate * LEAD_S).coerceIn(v - 1500f, v + 1500f).coerceIn(0f, 7500f)
+        } else v
+        prevRpm = v
+        prevAt = t
+    }
+
     /** Feed each reading in. Lifting off sharply at high revs gives a turbo "pssh". */
     fun update(rpmNow: Int?, loadPct: Int?, throttlePct: Int?) {
-        rpm = (rpmNow ?: 0).toFloat()
+        // Revs normally arrive through feedRpm (quicker); this keeps it right if they don't.
+        if (System.nanoTime() - prevAt > 1_500_000_000L) rpm = (rpmNow ?: 0).toFloat()
         load = ((loadPct ?: 0).coerceIn(0, 100)) / 100f
         val t = throttlePct ?: return
         if (lastThrottle - t >= 15 && (rpmNow ?: 0) > 2200) whoosh = true
@@ -62,7 +84,7 @@ class EngineSound {
                     .setSampleRate(rate)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
                 .setTransferMode(AudioTrack.MODE_STREAM)
-                .setBufferSizeInBytes(max(minBuf, rate / 8 * 2))
+                .setBufferSizeInBytes(max(minBuf, rate / 25 * 2))  // ~40 ms: small, so little lag
                 .build()
         } catch (e: Exception) { running = false; return }
 
@@ -85,7 +107,7 @@ class EngineSound {
         var bodyLp = 0.0
         // Uneven firing strengths give the cross-plane V8 "burble".
         val strength = doubleArrayOf(1.0, 0.72, 0.9, 0.65, 1.0, 0.78, 0.85, 0.6)
-        val rpmGlide = 1.0 / (0.25 * rate)
+        val rpmGlide = 1.0 / (0.07 * rate)
         val loadGlide = 1.0 / (0.15 * rate)
         val volGlide = 1.0 / (0.4 * rate)
 
