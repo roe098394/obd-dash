@@ -330,6 +330,57 @@ class MainActivity : Activity(), ObdConnection.Listener {
         startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
+    private fun isCharging(): Boolean {
+        val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return true
+        return i.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0
+    }
+
+    // ---------- Stopwatch ----------
+
+    private fun timerMs(): Long =
+        timerBanked + if (timerRunning) SystemClock.elapsedRealtime() - timerStart else 0L
+
+    private fun showTimer() {
+        val secs = timerMs() / 1000
+        timerText.text = if (secs >= 3600)
+            String.format(Locale.UK, "%d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60)
+        else
+            String.format(Locale.UK, "%d:%02d", secs / 60, secs % 60)
+        timerText.setTextColor(if (timerRunning) Look.GREEN else Color.WHITE)
+        timerLabel.text = when {
+            timerRunning -> "TIMER  ●"
+            timerBanked > 0 -> "TIMER (paused)"
+            else -> "TIMER"
+        }
+    }
+
+    private fun saveTimer() {
+        prefs.edit().putLong("timerStart", timerStart).putLong("timerBanked", timerBanked).apply()
+    }
+
+    /** Tap: start, or stop (keeping the time). */
+    private fun toggleTimer() {
+        if (timerRunning) {
+            timerBanked += SystemClock.elapsedRealtime() - timerStart
+            timerStart = 0L
+        } else {
+            timerStart = SystemClock.elapsedRealtime()
+            timerText.removeCallbacks(timerTick)
+            timerText.post(timerTick)
+        }
+        saveTimer()
+        showTimer()
+    }
+
+    /** Hold: back to 0:00. */
+    private fun resetTimer() {
+        timerStart = 0L
+        timerBanked = 0L
+        saveTimer()
+        showTimer()
+        statusText.text = "Timer reset"
+    }
+
     // ---------- Spoken warnings ----------
 
     /** Says a warning out loud, but not the same one again within [gapMs]. */
