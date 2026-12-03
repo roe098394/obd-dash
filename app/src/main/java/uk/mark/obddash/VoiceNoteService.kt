@@ -34,6 +34,8 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
     @Volatile private var ttsReady = false
     private var worker: ExecutorService? = null
     private val played = LinkedHashSet<String>()
+    private val seenMessages = LinkedHashSet<String>()
+    @Volatile private var lastPlayedAt = 0L
     private val prefs by lazy { getSharedPreferences("dash", Context.MODE_PRIVATE) }
 
     override fun onListenerConnected() {
@@ -141,9 +143,11 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         ex.getCharSequence(Notification.EXTRA_TEXT)?.let { parts.add(it.toString()) }
         ex.getCharSequence(Notification.EXTRA_BIG_TEXT)?.let { parts.add(it.toString()) }
         ex.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.lastOrNull()?.let { parts.add(it.toString()) }
+        var msgTime = 0L
         @Suppress("DEPRECATION")
         ex.getParcelableArray(Notification.EXTRA_MESSAGES)?.lastOrNull()?.let { m ->
             (m as? android.os.Bundle)?.let { bundle ->
+                msgTime = bundle.getLong("time", 0L)
                 val sender = bundle.getCharSequence("sender")?.toString()
                 val txt = bundle.getCharSequence("text")?.toString() ?: ""
                 parts.add(if (sender != null) "$sender: $txt" else txt)
@@ -181,6 +185,10 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             lastResult = "${timeNow()}  skipped – $chat is on the skip list"
             return
         }
+        // WhatsApp re-posts the same notification (e.g. when another message lands in the group),
+        // so only act once per voice message.
+        if (msgTime > 0 && !seenMessages.add("$chat|$msgTime")) return
+        while (seenMessages.size > 200) seenMessages.remove(seenMessages.first())
         val postedAt = System.currentTimeMillis()
         worker?.execute { handle(chat, sender, postedAt) }
     }
@@ -245,6 +253,11 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             }
         }
         if (file == null) {
+            // If a note has just played, this was a repeat of the same notification: stay quiet.
+            if (lastPlayedAt > postedAt - 3 * 60_000) {
+                lastResult = "${timeNow()}  repeat notification – note already played"
+                return
+            }
             lastResult = "${timeNow()}  gave up – no new voice note file appeared"
             speakNow("Voice message from ${if (sender == chat) sender else "$sender in $chat"}. It hasn't downloaded yet.")
             return
@@ -295,6 +308,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
     }
 
     private fun remember(path: String) {
+        lastPlayedAt = System.currentTimeMillis()
         played.add(path)
         while (played.size > 100) played.remove(played.first())
     }
