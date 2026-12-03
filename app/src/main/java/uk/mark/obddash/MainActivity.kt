@@ -106,6 +106,14 @@ class MainActivity : Activity(), ObdConnection.Listener {
         // Always landscape, even when opened over the lock screen or with the phone lying flat.
         requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Use the whole screen, including the strip beside the camera notch, so the dash fills
+        // as much of the car screen as possible.
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
         // Show the dash over the lock screen and switch the screen on, so it comes up in the car
         // without typing the phone's code. Other apps still need unlocking.
         if (Build.VERSION.SDK_INT >= 27) {
@@ -1152,6 +1160,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         updateHotspotButton()
 
         setContentView(frame)
+        hideSystemBars()
     }
 
     private fun tileRow(parent: LinearLayout): LinearLayout {
