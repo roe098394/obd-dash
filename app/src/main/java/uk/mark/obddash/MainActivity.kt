@@ -40,6 +40,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private lateinit var fuelTank: FuelTankView
     private lateinit var costText: TextView
     private var todayLitres = 0.0
+    /** Fuel put in today (£), from Add fuel, for the stats page. */
+    private var todayFuelBought = 0.0
     private lateinit var timerText: TextView
     private lateinit var timerLabel: TextView
 
@@ -165,6 +167,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         idleSec = prefs.getFloat("idleSec", 0f).toDouble()
         driveSec = prefs.getFloat("driveSec", 0f).toDouble()
         todayLitres = prefs.getFloat("todayLitres", 0f).toDouble()
+        todayFuelBought = prefs.getFloat("todayFuelBought", 0f).toDouble()
         throttleMin = prefs.getInt("throttleMin", 100)
         fuel = FuelTracker(prefs)
         showFuel()
@@ -618,6 +621,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 val ppl = price.text.toString().toFloatOrNull()
                 if (p != null && p > 0 && ppl != null && ppl > 50) {
                     fuel.addFuel(p, ppl)
+                    checkNewDay()
+                    todayFuelBought += p
+                    saveToday()
+                    sendStats(force = true)
                     fuelTank.splash()
                     lastSaid.remove("fuel")
                     lastSaid.remove("sinceLight")
@@ -921,6 +928,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
         .put("idleMins", (idleSec / 60).toInt())
         .put("fuelLitres", Math.round(todayLitres * 100) / 100.0)
         .put("fuelCost", Math.round(todayLitres * fuel.lastPricePence) / 100.0)
+        .put("fuelBought", Math.round(todayFuelBought * 100) / 100.0)
+        .put("fuelPrice", Math.round(fuel.lastPricePence * 10) / 10.0)
         .put("updated", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.UK).format(Date()))
 
     /** Sends today's car numbers if there's a key, Wi-Fi, and something new to send. */
@@ -1103,6 +1112,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             idleSec = 0.0
             driveSec = 0.0
             todayLitres = 0.0
+            todayFuelBought = 0.0
             saveToday()
         }
     }
@@ -1110,7 +1120,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private fun saveToday() {
         prefs.edit().putString("todayDate", todayDate).putFloat("todayKm", todayKm.toFloat())
             .putFloat("idleSec", idleSec.toFloat()).putFloat("driveSec", driveSec.toFloat())
-            .putFloat("todayLitres", todayLitres.toFloat()).apply()
+            .putFloat("todayLitres", todayLitres.toFloat())
+            .putFloat("todayFuelBought", todayFuelBought.toFloat()).apply()
     }
 
     private fun showToday() {
