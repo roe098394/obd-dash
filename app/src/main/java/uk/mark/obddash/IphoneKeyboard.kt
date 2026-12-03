@@ -91,9 +91,43 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
         }
         // If Huawei has stripped the feature, the proxy never connects.
         main.postDelayed({ if (hid == null) supported = false }, 6000)
+        main.postDelayed(watch, 4000)
     }
 
+    // Every few seconds, ask Bluetooth which hosts are linked to our keyboard, in case the
+    // iPhone connected without us being told (e.g. before we finished becoming the keyboard).
+    private val watch = object : Runnable {
+        override fun run() {
+            val h = hid
+            if (h != null && registered) {
+                try {
+                    val linked = h.connectedDevices
+                    val first = linked.firstOrNull()
+                    if (first != null && host?.address != first.address) {
+                        host = first
+                        prefs.edit().putString(KEY_IPHONE, first.address).apply()
+                        log("Found ${nameOf(first)} already linked")
+                        status("iPhone connected for buttons")
+                    } else if (first == null && host != null) {
+                        log("${nameOf(host)} no longer linked")
+                        host = null
+                    }
+                    val names = linked.joinToString { nameOf(it) }
+                    if (names != lastLinked) {
+                        lastLinked = names
+                        log("Keyboard links right now: " + names.ifEmpty { "none" })
+                    }
+                } catch (e: Exception) {
+                    log("Couldn't check links: ${e.message}")
+                }
+            }
+            main.postDelayed(this, 4000)
+        }
+    }
+    private var lastLinked: String? = null
+
     fun stop() {
+        main.removeCallbacks(watch)
         try { hid?.unregisterApp() } catch (_: Exception) {}
         try { if (hid != null) adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, hid) } catch (_: Exception) {}
         hid = null
@@ -114,7 +148,12 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
             BluetoothHidDevice.SUBCLASS1_KEYBOARD, DESCRIPTOR
         )
         try {
-            val ok = h.registerApp(sdp, null, null, Executors.newSingleThreadExecutor(), callback)
+            // Same link-quality settings that working Android keyboard apps use with iPhones.
+            val qos = android.bluetooth.BluetoothHidDeviceAppQosSettings(
+                android.bluetooth.BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT,
+                800, 9, 0, 11250, android.bluetooth.BluetoothHidDeviceAppQosSettings.MAX
+            )
+            val ok = h.registerApp(sdp, null, qos, Executors.newSingleThreadExecutor(), callback)
             log("Asked to become keyboard: ${if (ok) "request accepted" else "REFUSED"}")
         } catch (e: Exception) {
             log("Becoming keyboard failed: ${e.message}")
