@@ -341,17 +341,49 @@ class MainActivity : Activity(), ObdConnection.Listener {
         val works = ::iphone.isInitialized && iphone.supported
         if (works) iphone.ensureRegistered()
         val state = when {
-            !works -> "Not supported on this phone, sorry – Huawei has left the keyboard feature out."
-            iphone.connected -> "iPhone is connected. ✔"
-            !iphone.registered -> "Not ready as a keyboard yet – if another keyboard app is open, force-stop it, then try again."
-            else -> "Ready as a keyboard. iPhone not connected yet."
+            !works -> "not supported"
+            iphone.connected -> "connected ✔"
+            !iphone.registered -> "not ready (close other keyboard apps)"
+            else -> "ready, iPhone not connected"
         }
         AlertDialog.Builder(this)
-            .setTitle("iPhone buttons")
-            .setMessage("$state\n" + (if (works) "Last: ${iphone.lastInfo}\n" else "") + "\nThe buttons go to the iPhone's home screen, search for the app and open it. The iPhone needs to be unlocked.")
-            .setPositiveButton("Pair iPhone") { _, _ -> pairIphone() }
-            .setNeutralButton("Choose apps") { _, _ -> chooseIphoneApps() }
+            .setTitle("iPhone buttons – " + state)
+            .setItems(arrayOf(
+                "Connect to the paired iPhone",
+                "Make this phone visible to the iPhone (2 min)",
+                "Choose apps",
+                "Keyboard log (for fixing problems)",
+            )) { _, i ->
+                when (i) {
+                    0 -> pairIphone()
+                    1 -> makeVisible()
+                    2 -> chooseIphoneApps()
+                    else -> AlertDialog.Builder(this)
+                        .setTitle("Keyboard log")
+                        .setMessage((if (works) "Last: ${iphone.lastInfo}\n\n" else "") + iphone.log())
+                        .setPositiveButton("OK", null)
+                        .show()
+                }
+            }
             .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun makeVisible() {
+        if (!::iphone.isInitialized || !iphone.supported) {
+            statusText.text = "This phone can't act as an iPhone keyboard"
+            return
+        }
+        iphone.ensureRegistered()
+        try { startActivity(iphone.discoverableIntent()) } catch (_: Exception) {}
+        AlertDialog.Builder(this)
+            .setTitle("Find it on the iPhone")
+            .setMessage("1. Tap Allow if this phone asks to be visible.\n" +
+                "2. On the iPhone: Settings → Bluetooth.\n" +
+                "3. If this phone is under My Devices from before, tap ⓘ → Forget This Device first.\n" +
+                "4. Under Other Devices, tap this phone and accept.\n\n" +
+                "Then check the keyboard log.")
+            .setPositiveButton("OK", null)
             .show()
     }
 

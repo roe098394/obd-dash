@@ -41,6 +41,31 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
 
     private fun status(s: String) = main.post { onStatus(s) }
 
+    private val logLines = ArrayDeque<String>()
+    private fun log(s: String) {
+        val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.UK).format(java.util.Date())
+        synchronized(logLines) {
+            logLines.addLast("$t  $s")
+            while (logLines.size > 25) logLines.removeFirst()
+        }
+    }
+
+    /** What the keyboard side has been doing, newest at the bottom. */
+    fun log(): String = synchronized(logLines) {
+        if (logLines.isEmpty()) "Nothing yet." else logLines.joinToString("\n")
+    }
+
+    private fun stateName(st: Int) = when (st) {
+        BluetoothProfile.STATE_CONNECTED -> "CONNECTED"
+        BluetoothProfile.STATE_CONNECTING -> "connecting"
+        BluetoothProfile.STATE_DISCONNECTING -> "disconnecting"
+        BluetoothProfile.STATE_DISCONNECTED -> "disconnected"
+        else -> "state $st"
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun nameOf(d: BluetoothDevice?): String = try { d?.name ?: d?.address ?: "?" } catch (e: Exception) { "?" }
+
     fun start() {
         if (Build.VERSION.SDK_INT < 28 || adapter == null) {
             supported = false
@@ -49,6 +74,7 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
         val ok = try {
             adapter.getProfileProxy(ctx, object : BluetoothProfile.ServiceListener {
                 override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                    log("Keyboard service available")
                     hid = proxy as BluetoothHidDevice
                     register()
                 }
@@ -59,7 +85,10 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
                 }
             }, BluetoothProfile.HID_DEVICE)
         } catch (e: Exception) { false }
-        if (!ok) supported = false
+        if (!ok) {
+            supported = false
+            log("Keyboard service NOT available on this phone")
+        }
         // If Huawei has stripped the feature, the proxy never connects.
         main.postDelayed({ if (hid == null) supported = false }, 6000)
     }
@@ -85,8 +114,10 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
             BluetoothHidDevice.SUBCLASS1_KEYBOARD, DESCRIPTOR
         )
         try {
-            h.registerApp(sdp, null, null, Executors.newSingleThreadExecutor(), callback)
+            val ok = h.registerApp(sdp, null, null, Executors.newSingleThreadExecutor(), callback)
+            log("Asked to become keyboard: ${if (ok) "request accepted" else "REFUSED"}")
         } catch (e: Exception) {
+            log("Becoming keyboard failed: ${e.message}")
             supported = false
             status("This phone can't act as a keyboard: ${e.message}")
         }
@@ -95,6 +126,8 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
     private val callback = object : BluetoothHidDevice.Callback() {
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, reg: Boolean) {
             registered = reg
+            log(if (reg) "Is now the keyboard" + (pluggedDevice?.let { " (last host: ${nameOf(it)})" } ?: "")
+                else "Lost the keyboard role")
             if (reg) {
                 connectSaved()
             } else {
@@ -103,6 +136,7 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
         }
 
         override fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
+            log("${nameOf(device)}: ${stateName(state)}")
             when (state) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     host = device
@@ -143,7 +177,17 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
         val h = hid ?: return
         val addr = prefs.getString(KEY_IPHONE, null) ?: return
         if (host != null) return
-        try { h.connect(adapter?.getRemoteDevice(addr)) } catch (_: Exception) {}
+        try {
+            val d = adapter?.getRemoteDevice(addr)
+            val ok = h.connect(d)
+            log("Connect to ${nameOf(d)}: ${if (ok) "trying" else "REFUSED"}")
+        } catch (e: Exception) {
+            log("Connect failed: ${e.message}")
+        }
+        try {
+            val now = h.connectedDevices.joinToString { nameOf(it) }
+            if (now.isNotEmpty()) log("Keyboard links right now: $now")
+        } catch (_: Exception) {}
     }
 
     /** Remember this (already paired) iPhone and connect to it as its keyboard. */
@@ -155,8 +199,7 @@ class IphoneKeyboard(private val ctx: Context, private val onStatus: (String) ->
             ensureRegistered()
             return
         }
-        val h = hid ?: return
-        try { h.connect(adapter?.getRemoteDevice(address)) } catch (_: Exception) {}
+        connectSaved()
     }
 
     /** Lets the iPhone find the Huawei as a keyboard for 2 minutes. */
