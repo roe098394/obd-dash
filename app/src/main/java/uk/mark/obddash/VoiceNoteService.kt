@@ -25,7 +25,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Watches WhatsApp notifications. When a voice message arrives it says who it's from,
+ * Watches WhatsApp notifications. When a voice message arrives it plays a radio chirp,
  * then plays the voice note file. Notes play one after another, never on top of each other.
  */
 class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListener {
@@ -285,7 +285,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0) } catch (_: Exception) {}
         try {
             val who = if (sender == chat) sender else "$sender in $chat"
-            speak("Voice message from $who")
+            radioChirp()
             play(file, attrs)
             lastResult = "${timeNow()}  played ${file.name} from $who"
         } finally {
@@ -303,6 +303,46 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         allVoiceFiles()
             .filter { it.lastModified() >= after && it.absolutePath !in played }
             .maxByOrNull { it.lastModified() }
+
+    /** A police-radio style chirp: a burst of static, then two quick rising beeps. */
+    private fun radioChirp() {
+        val rate = 44100
+        val samples = ArrayList<Short>()
+        val rnd = java.util.Random()
+        fun add(ms: Int, gen: (Int, Int) -> Double) {
+            val n = rate * ms / 1000
+            for (i in 0 until n) {
+                // Soft edges so it doesn't click.
+                val edge = minOf(1.0, i / (rate * 0.004), (n - i) / (rate * 0.004))
+                samples.add((gen(i, n) * edge * 0.55 * Short.MAX_VALUE).toInt().toShort())
+            }
+        }
+        add(90) { _, _ -> rnd.nextGaussian() * 0.35 }                                   // static crackle
+        add(25) { _, _ -> 0.0 }
+        add(85) { i, _ -> Math.sin(2 * Math.PI * 1250 * i / rate) }                     // beep
+        add(20) { _, _ -> 0.0 }
+        add(110) { i, _ -> Math.sin(2 * Math.PI * 1650 * i / rate) }                    // higher beep
+        add(70) { _, _ -> rnd.nextGaussian() * 0.25 }                                   // squelch tail
+        add(150) { _, _ -> 0.0 }
+        val data = ShortArray(samples.size) { samples[it] }
+        try {
+            val track = android.media.AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                .setAudioFormat(android.media.AudioFormat.Builder()
+                    .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(rate)
+                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO).build())
+                .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(data.size * 2)
+                .build()
+            track.write(data, 0, data.size)
+            track.play()
+            Thread.sleep(data.size * 1000L / rate + 100)
+            track.release()
+        } catch (_: Exception) {}
+    }
 
     private fun speak(line: String) {
         val t = tts ?: return
