@@ -77,28 +77,14 @@ class FuelTankView(context: Context) : View(context) {
         tiltSpeed += (-tilt * 18f - tiltSpeed * 2.2f) * dt
         tilt = (tilt + tiltSpeed * dt).coerceIn(-1f, 1f)
 
-        // Text at the top.
-        text.color = Look.TEXT_LABEL
-        text.textSize = h * 0.1f
-        c.drawText("FUEL", w / 2, h * 0.13f, text)
+        // Can on the left, big readout on the right.
         val m = miles
         val l = litres
-        if (m != null && l != null) {
-            text.color = if (low) GaugeView.RED else Color.WHITE
-            text.textSize = h * 0.15f
-            c.drawText(String.format(java.util.Locale.UK, "%d mi · %.1f L", m, l), w / 2, h * 0.29f, text)
-        } else {
-            text.color = Look.TEXT_LABEL
-            text.textSize = h * 0.12f
-            c.drawText("tap to set", w / 2, h * 0.29f, text)
-        }
-
-        // Jerry can geometry: handle on top, spout at the top-right, body below.
-        val areaT = h * 0.35f
-        val areaB = h * 0.94f
+        val areaT = h * 0.12f
+        val areaB = h * 0.9f
         val canH = areaB - areaT
-        val canW = min(w * 0.8f, canH * 0.95f)
-        val canL = w / 2 - canW / 2
+        val canW = min(w * 0.42f, canH * 0.85f)
+        val canL = w * 0.06f
         val canR = canL + canW
         val handleH = canH * 0.2f
         val bodyT = areaT + handleH
@@ -179,6 +165,27 @@ class FuelTankView(context: Context) : View(context) {
         c.drawPath(path, p)
         p.color = 0xFF2A2F36.toInt()
         c.drawRoundRect(sl + (sr - sl) * 0.12f, areaT, sr + stroke * 0.3f, areaT + handleH * 0.35f, stroke, stroke, p)
+
+        // Readout.
+        val tx = canR + (w - canR) / 2
+        text.setShadowLayer(h * 0.03f, 0f, 0f, 0xCC000000.toInt())
+        if (m != null && l != null) {
+            text.color = if (low) GaugeView.RED else Color.WHITE
+            text.textSize = h * 0.34f
+            c.drawText("$m", tx, h * 0.48f, text)
+            text.textSize = h * 0.13f
+            text.color = Look.TEXT_LABEL
+            c.drawText("miles", tx, h * 0.64f, text)
+            text.color = if (low) GaugeView.RED else Color.WHITE
+            text.textSize = h * 0.15f
+            c.drawText(String.format(java.util.Locale.UK, "%.1f L", l), tx, h * 0.86f, text)
+        } else {
+            text.color = Look.TEXT_LABEL
+            text.textSize = h * 0.14f
+            c.drawText("tap", tx, h * 0.45f, text)
+            c.drawText("to set", tx, h * 0.62f, text)
+        }
+        text.clearShadowLayer()
 
         // Keep animating while visible (ripples never fully stop, like a real tank on the move).
         postInvalidateDelayed(33)

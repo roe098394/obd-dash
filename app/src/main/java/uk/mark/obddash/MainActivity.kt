@@ -70,9 +70,6 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private var throttleMin = 100
 
     private lateinit var fuel: FuelTracker
-    private lateinit var iphone: IphoneKeyboard
-    private lateinit var uberMapsButton: Button
-    private var nextIsUber = true
     private var tts: android.speech.tts.TextToSpeech? = null
     private var ttsReady = false
     private val lastSaid = HashMap<String, Long>()
@@ -170,7 +167,6 @@ class MainActivity : Activity(), ObdConnection.Listener {
         tts?.shutdown()
         clockHandler.removeCallbacks(clockTick)
         obd?.stop()
-        if (::iphone.isInitialized) iphone.stop()
         saveToday()
         try { unregisterReceiver(installReceiver) } catch (_: Exception) {}
         super.onDestroy()
@@ -181,17 +177,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private fun adapter(): BluetoothAdapter? =
         (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
 
-    private fun startIphone() {
-        if (::iphone.isInitialized) return
-        iphone = IphoneKeyboard(this) { msg ->
-            statusText.text = msg
-            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
-        }
-        iphone.start()
-    }
-
     private fun startObd() {
-        startIphone()
         val ad = adapter()
         if (ad == null) {
             statusText.text = "This phone has no Bluetooth"
@@ -320,203 +306,28 @@ class MainActivity : Activity(), ObdConnection.Listener {
         statusText.postDelayed(unlockTick, 1500)
     }
 
-    // ---------- iPhone buttons ----------
+    // ---------- Delm8 button ----------
 
-    private fun appName(key: String, default: String) = prefs.getString(key, default) ?: default
-
-    private fun updateUberMapsButton() {
-        uberMapsButton.text = if (nextIsUber) "Uber" else "Maps"
-    }
-
-    private fun iphoneOpen(app: String) {
-        if (!::iphone.isInitialized || !iphone.supported) {
-            statusText.text = "This phone can't act as an iPhone keyboard"
+    /** Opens the Delm8 app on this phone (found by its name, so the exact package doesn't matter). */
+    private fun openDelm8() {
+        val pm = packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val match = try {
+            pm.queryIntentActivities(launcher, 0).firstOrNull {
+                val label = it.loadLabel(pm).toString().lowercase(Locale.UK).replace(" ", "")
+                label.contains("delm8") || label.contains("delmate") || it.activityInfo.packageName.lowercase(Locale.UK).contains("delm8")
+            }
+        } catch (_: Exception) { null }
+        if (match == null) {
+            statusText.text = "Couldn't find Delm8 on this phone – is it installed?"
             return
         }
-        statusText.text = "Opening $app on the iPhone…"
-        iphone.openApp(app)
-    }
-
-    private fun iphoneSetup() {
-        val works = ::iphone.isInitialized && iphone.supported
-        if (works) iphone.ensureRegistered()
-        val state = when {
-            !works -> "not supported"
-            iphone.connected -> "connected ✔"
-            !iphone.registered -> "not ready (close other keyboard apps)"
-            else -> "ready, iPhone not connected"
-        }
-        AlertDialog.Builder(this)
-            .setTitle("iPhone buttons – " + state)
-            .setItems(arrayOf(
-                "Connect to the paired iPhone",
-                "Make this phone visible to the iPhone (2 min)",
-                "Choose apps",
-                "Keyboard log (for fixing problems)",
-            )) { _, i ->
-                when (i) {
-                    0 -> pairIphone()
-                    1 -> makeVisible()
-                    2 -> chooseIphoneApps()
-                    else -> AlertDialog.Builder(this)
-                        .setTitle("Keyboard log")
-                        .setMessage((if (works) "Last: ${iphone.lastInfo}\n\n" else "") + iphone.log())
-                        .setPositiveButton("OK", null)
-                        .show()
-                }
-            }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    private fun makeVisible() {
-        if (!::iphone.isInitialized || !iphone.supported) {
-            statusText.text = "This phone can't act as an iPhone keyboard"
+        val i = pm.getLaunchIntentForPackage(match.activityInfo.packageName)
+        if (i == null) {
+            statusText.text = "Couldn't open Delm8"
             return
         }
-        iphone.ensureRegistered()
-        try { startActivity(iphone.discoverableIntent()) } catch (_: Exception) {}
-        AlertDialog.Builder(this)
-            .setTitle("Find it on the iPhone")
-            .setMessage("1. Tap Allow if this phone asks to be visible.\n" +
-                "2. On the iPhone: Settings → Bluetooth.\n" +
-                "3. If this phone is under My Devices from before, tap ⓘ → Forget This Device first.\n" +
-                "4. Under Other Devices, tap this phone and accept.\n\n" +
-                "Then check the keyboard log.")
-            .setPositiveButton("OK", null)
-            .show()
-    }
-
-    /**
-     * iPhones hide other phones from their Bluetooth list, so pairing has to start from the
-     * Huawei: pair the iPhone in the Huawei's Bluetooth settings, then pick it here and the
-     * dash connects to it as a keyboard.
-     */
-    @SuppressLint("MissingPermission")
-    private fun pairIphone() {
-        if (!::iphone.isInitialized || !iphone.supported) {
-            statusText.text = "This phone can't act as an iPhone keyboard"
-            return
-        }
-        val ad = adapter() ?: return
-        val devices = try { ad.bondedDevices.toList() } catch (e: SecurityException) { emptyList() }
-        val obdAddr = prefs.getString("device", null)
-        val phones = devices.filter { it.address != obdAddr }
-            .sortedByDescending { (it.name ?: "").contains("iPhone", ignoreCase = true) }
-        val steps = "1. On the iPhone, open Settings → Bluetooth and leave it open.\n" +
-            "2. On this phone, open Bluetooth settings, find the iPhone under available devices and tap it.\n" +
-            "3. Accept the pairing on both phones.\n" +
-            "4. Come back here, tap Pair iPhone again and pick the iPhone."
-        if (phones.isEmpty()) {
-            AlertDialog.Builder(this)
-                .setTitle("Pair the iPhone")
-                .setMessage(steps)
-                .setPositiveButton("Bluetooth settings") { _, _ ->
-                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Which one is your iPhone?")
-            .setItems(phones.map { it.name ?: it.address }.toTypedArray()) { _, i ->
-                iphone.useDevice(phones[i].address)
-                statusText.text = "Connecting to ${phones[i].name ?: "iPhone"}…"
-            }
-            .setNeutralButton("Not listed") { _, _ ->
-                AlertDialog.Builder(this)
-                    .setTitle("Pair the iPhone")
-                    .setMessage(steps)
-                    .setPositiveButton("Bluetooth settings") { _, _ ->
-                        startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun chooseIphoneApps() {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20f), dp(8f), dp(20f), 0)
-        }
-        fun field(label: String, value: String): android.widget.EditText {
-            box.addView(TextView(this).apply { text = label })
-            return android.widget.EditText(this).apply { setText(value) }.also { box.addView(it) }
-        }
-        val uber = field("Uber button searches for", appName("appUber", "Uber Driver"))
-        val maps = field("Maps button searches for", appName("appMaps", "Google Maps"))
-        val claude = field("Claude button searches for", appName("appClaude", "Ring Claude"))
-        box.addView(TextView(this).apply {
-            text = "Tip: on the iPhone you can make a Shortcut that starts a Claude voice chat, then put the Shortcut's name here."
-            setTextColor(GaugeView.GREY)
-        })
-        AlertDialog.Builder(this)
-            .setTitle("What the buttons open")
-            .setView(box)
-            .setPositiveButton("Save") { _, _ ->
-                prefs.edit()
-                    .putString("appUber", uber.text.toString().trim().ifEmpty { "Uber Driver" })
-                    .putString("appMaps", maps.text.toString().trim().ifEmpty { "Google Maps" })
-                    .putString("appClaude", claude.text.toString().trim().ifEmpty { "Ring Claude" })
-                    .apply()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun isCharging(): Boolean {
-        val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return true
-        return i.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0
-    }
-
-    // ---------- Stopwatch ----------
-
-    private fun timerMs(): Long =
-        timerBanked + if (timerRunning) SystemClock.elapsedRealtime() - timerStart else 0L
-
-    private fun showTimer() {
-        val secs = timerMs() / 1000
-        timerText.text = if (secs >= 3600)
-            String.format(Locale.UK, "%d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60)
-        else
-            String.format(Locale.UK, "%d:%02d", secs / 60, secs % 60)
-        timerText.setTextColor(if (timerRunning) Look.GREEN else Color.WHITE)
-        timerLabel.text = when {
-            timerRunning -> "TIMER  ●"
-            timerBanked > 0 -> "TIMER (paused)"
-            else -> "TIMER"
-        }
-    }
-
-    private fun saveTimer() {
-        prefs.edit().putLong("timerStart", timerStart).putLong("timerBanked", timerBanked).apply()
-    }
-
-    /** Tap: start, or stop (keeping the time). */
-    private fun toggleTimer() {
-        if (timerRunning) {
-            timerBanked += SystemClock.elapsedRealtime() - timerStart
-            timerStart = 0L
-        } else {
-            timerStart = SystemClock.elapsedRealtime()
-            timerText.removeCallbacks(timerTick)
-            timerText.post(timerTick)
-        }
-        saveTimer()
-        showTimer()
-    }
-
-    /** Hold: back to 0:00. */
-    private fun resetTimer() {
-        timerStart = 0L
-        timerBanked = 0L
-        saveTimer()
-        showTimer()
-        statusText.text = "Timer reset"
+        startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     // ---------- Spoken warnings ----------
@@ -682,7 +493,6 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 if (auto) "Auto-start with radio: ON (tap to turn off)" else "Auto-start with radio: OFF (tap to turn on)",
                 "Voice notes",
                 "Shift beep: " + prefs.getInt("shiftRpm", 3000).let { if (it == 0) "off" else "$it rpm" },
-                "iPhone buttons (pair / choose apps)",
                 "Check for app update",
                 "Dongle log (for fixing problems)",
             )) { _, i ->
@@ -691,8 +501,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                     1 -> toggleAutoStart(!auto)
                     2 -> voiceSettings()
                     3 -> chooseShiftRpm()
-                    4 -> iphoneSetup()
-                    5 -> checkForUpdate(quiet = false)
+                    4 -> checkForUpdate(quiet = false)
                     else -> AlertDialog.Builder(this)
                         .setTitle("Dongle log")
                         .setMessage(ObdConnection.log())
@@ -1023,13 +832,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 statusText.text = "Not connected to the car yet"
             }
         })
-        uberMapsButton = button("Uber") {
-            iphoneOpen(if (nextIsUber) appName("appUber", "Uber Driver") else appName("appMaps", "Google Maps"))
-            nextIsUber = !nextIsUber
-            updateUberMapsButton()
-        }
-        bar.addView(uberMapsButton)
-        bar.addView(button("Claude") { iphoneOpen(appName("appClaude", "Ring Claude")) })
+        bar.addView(button("Delm8") { openDelm8() })
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
         bar.addView(button("Setup") { setupMenu() })
