@@ -1093,8 +1093,23 @@ class MainActivity : Activity(), ObdConnection.Listener {
     // ---------- Phone battery ----------
 
     private val batteryReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = showBattery(intent)
+        override fun onReceive(context: Context, intent: Intent) {
+            showBattery(intent)
+            // When the charger goes (car switched off / unplugged), switch the radio off too.
+            val plugged = intent.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, -1)
+            if (plugged < 0) return
+            val nowPlugged = plugged != 0
+            if (wasPlugged == true && !nowPlugged && radio.playing) {
+                radio.stop()
+                statusText.text = "Charger off – radio stopped"
+                showRadio()
+            }
+            wasPlugged = nowPlugged
+        }
     }
+
+    /** Last known charger state, so the radio only stops on an actual unplug. */
+    private var wasPlugged: Boolean? = null
 
     private fun showBattery(i: Intent) {
         val level = i.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
