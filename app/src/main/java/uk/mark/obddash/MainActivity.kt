@@ -466,6 +466,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
         if (running && v != null && v < 12.8f) warn("charge", "Battery not charging. Check the alternator", 10 * 60_000)
         val miles = fuel.milesLeft
         if (miles != null && miles < 25) warn("fuel", "Fuel low, about ${miles.toInt()} miles left", 15 * 60_000)
+        val since = fuel.milesSinceLight
+        if (since != null && since >= FUEL_LIGHT_WARN_MILES)
+            warn("sinceLight", "You've done ${since.toInt()} miles since the fuel light came on. Get fuel now", 5 * 60_000)
     }
 
     override fun onAutoCodes(codes: List<String>) {
@@ -511,7 +514,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
         val m = fuel.milesLeft
         fuelTank.litres = l?.toFloat()
         fuelTank.miles = m?.toInt()
-        fuelTank.low = m != null && m < 25
+        val since = fuel.milesSinceLight
+        fuelTank.low = (m != null && m < 25) || (since != null && since >= FUEL_LIGHT_WARN_MILES)
         fuelTank.sinceLight = fuel.milesSinceLight?.toFloat()
         fuelTank.fraction = l?.let { (it / FuelTracker.TANK_LITRES).toFloat() }
     }
@@ -558,6 +562,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                     fuel.addFuel(p, ppl)
                     fuelTank.splash()
                     lastSaid.remove("fuel")
+                    lastSaid.remove("sinceLight")
                     showFuel()
                 } else {
                     statusText.text = "Couldn't read those numbers"
@@ -1226,6 +1231,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     companion object {
         const val KM_TO_MI = 0.621371
+        /** Miles after the fuel light before the dash tells you to get fuel. Change this to move the warning. */
+        const val FUEL_LIGHT_WARN_MILES = 25.0
         val BG = 0xFF0E1116.toInt()
         val TILE = 0xFF1A1F26.toInt()
         val GREEN = 0xFF4CD964.toInt()
