@@ -10,7 +10,7 @@ import kotlin.math.sin
 import kotlin.math.tanh
 
 /**
- * Turbo button: a sporty V8-style engine note made in code that follows the car's revs,
+ * Turbo button: a deep, sporty turbo V8-style engine note made in code that follows the car's revs,
  * played through media audio (so it comes out of the Bluetooth speaker).
  *
  * The dongle only gives a few rev readings a second, so the sound glides between them
@@ -77,6 +77,12 @@ class EngineSound {
         var outLp = 0.0
         var whooshEnv = 0.0
         var whooshLp = 0.0
+        var crank = 0.0      // crankshaft position, for the deep half-speed rumble
+        var spool = 0.0      // turbo spool 0..1, builds with load and revs
+        var whistle = 0.0    // turbo whistle phase
+        var exLow = 0.0      // exhaust "muffler" filter (resonant low-pass)
+        var exBand = 0.0
+        var bodyLp = 0.0
         // Uneven firing strengths give the cross-plane V8 "burble".
         val strength = doubleArrayOf(1.0, 0.72, 0.9, 0.65, 1.0, 0.78, 0.85, 0.6)
         val rpmGlide = 1.0 / (0.25 * rate)
@@ -98,15 +104,35 @@ class EngineSound {
                     val f = max(r, 400.0) / 15.0
                     phase += f / rate
                     if (phase >= 1.0) { phase -= 1.0; cyl = (cyl + 1) % 8 }
-                    // Each firing is a sharp pulse that dies away: rich in harmonics, sounds like exhaust.
-                    val pulse = exp(-phase * 7.0) * sin(2 * PI * phase * 2.5) * strength[cyl]
+                    crank += f / 4.0 / rate
+                    if (crank >= 1.0) crank -= 1.0
+                    // Softer, longer firing pulses: a big engine "thump" rather than a single's crack.
+                    val pulse = exp(-phase * 4.0) * sin(2 * PI * phase * 1.5) * strength[cyl]
+                    // Deep body: the firing note itself plus a half-speed rumble, the chest-thump
+                    // a big car has and a motorbike doesn't.
+                    val body = 0.55 * sin(2 * PI * phase) + 0.45 * sin(2 * PI * crank * 2.0) + 0.3 * sin(2 * PI * crank)
                     val n = rnd.nextGaussian()
-                    noiseLp += (n - noiseLp) * 0.08
-                    val roar = noiseLp * (0.08 + 0.3 * l)
-                    val drive = 1.6 + 2.5 * l
-                    var s = tanh((pulse * (0.6 + 0.5 * l) + roar) * drive)
-                    // Soften the top end a bit so it rumbles rather than buzzes.
-                    outLp += (s - outLp) * 0.35
+                    noiseLp += (n - noiseLp) * 0.05
+                    val roar = noiseLp * (0.06 + 0.25 * l)
+                    // Gentler drive: heavy distortion is what made it buzz like a bike.
+                    val drive = 1.1 + 1.2 * l
+                    val raw = tanh((pulse * (0.5 + 0.4 * l) + body * (0.45 + 0.25 * l) + roar) * drive)
+                    // Exhaust/muffler: resonant low-pass that opens up as revs rise, so it's
+                    // a deep burble at idle and a fuller howl near the red line.
+                    val fc = 180.0 + r * 0.22 + 400.0 * l
+                    val k = 2.0 * sin(PI * fc / rate)
+                    exLow += k * exBand
+                    val hi = raw - exLow - 0.9 * exBand
+                    exBand += k * hi
+                    bodyLp += (raw - bodyLp) * 0.02
+                    var s = exLow * 1.1 + bodyLp * 0.5
+                    // Turbo spool: builds with load at higher revs and gives a rising whistle.
+                    val spoolTarget = if (r > 1800) (l * ((r - 1800) / 3000.0).coerceIn(0.0, 1.0)) else 0.0
+                    spool += (spoolTarget - spool) * (if (spoolTarget > spool) 1.0 / (0.8 * rate) else 1.0 / (0.3 * rate))
+                    whistle += (1800.0 + 3200.0 * spool) / rate
+                    if (whistle >= 1.0) whistle -= 1.0
+                    s += sin(2 * PI * whistle) * spool * 0.06
+                    outLp += (s - outLp) * 0.5
                     s = outLp * vol
                     if (whooshEnv > 0.001) {
                         whooshLp += (n - whooshLp) * 0.5
@@ -115,7 +141,7 @@ class EngineSound {
                     }
                     // Loudness boost for a small speaker: push it hard into a soft limiter so it's
                     // much louder overall without crackly clipping.
-                    s = tanh(s * 3.0)
+                    s = tanh(s * 2.4)
                     chunk[i] = (s * 32000).toInt().toShort()
                 }
                 track.write(chunk, 0, chunk.size)
