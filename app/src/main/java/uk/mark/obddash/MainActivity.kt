@@ -675,7 +675,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 "Shift beep: " + prefs.getInt("shiftRpm", 3000).let { if (it == 0) "off" else "$it rpm" },
                 "Auto-tap helper (USB pop-up + hotspot): " + if (UsbPopupService.isOn(this)) "ON" else "OFF (tap to set up)",
                 "Check for app update",
-                "Radio station: " + (radio.station?.name ?: "none (tap to choose)"),
+                "Radio presets (now: " + (radio.station?.name ?: "none") + ")",
                 "Send miles to stats page: " + if (StatsUpload.hasToken(prefs)) "ON" else "OFF (tap to add key)",
                 "Dongle log (for fixing problems)",
             )) { _, i ->
@@ -686,7 +686,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                     3 -> chooseShiftRpm()
                     4 -> usbPopupSettings()
                     5 -> checkForUpdate(quiet = false)
-                    6 -> chooseStation(playAfter = false)
+                    6 -> radioPresets()
                     7 -> statsSettings()
                     else -> AlertDialog.Builder(this)
                         .setTitle("Dongle log")
@@ -979,7 +979,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             showRadio()
             return
         }
-        if (radio.station == null) { chooseStation(playAfter = true); return }
+        if (radio.station == null) { radioPresets(); return }
         if (!wifiUp) statusText.text = "Radio needs the hotspot. Trying anyway…"
         radio.play { msg -> radioMessage(msg) }
         showRadio()
@@ -1005,15 +1005,61 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     /** Type a station name, pick from what's found, and it's saved for the Radio button. */
-    private fun chooseStation(playAfter: Boolean) {
+    /** Hold Radio: the preset list. Tap a preset to play it, an empty one to fill it. */
+    private fun radioPresets() {
+        val list = radio.presets()
+        val now = radio.station
+        val labels = list.mapIndexed { i, st ->
+            when {
+                st == null -> "${i + 1}.  (empty – tap to add a station)"
+                radio.playing && st.url == now?.url -> "${i + 1}.  ${st.name}   ♪"
+                else -> "${i + 1}.  ${st.name}"
+            }
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Radio presets")
+            .setItems(labels) { _, i ->
+                val st = list[i]
+                if (st == null) { chooseStation(slot = i); return@setItems }
+                radio.choose(st)
+                statusText.text = "Radio: ${st.name}"
+                radio.play { msg -> radioMessage(msg) }
+                showRadio()
+            }
+            .setPositiveButton("Change a preset") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("Which preset?")
+                    .setItems(labels) { _, i -> presetOptions(i) }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun presetOptions(slot: Int) {
+        val st = radio.presets()[slot]
+        if (st == null) { chooseStation(slot); return }
+        AlertDialog.Builder(this)
+            .setTitle("Preset ${slot + 1}: ${st.name}")
+            .setItems(arrayOf("Change station", "Clear this preset")) { _, w ->
+                if (w == 0) chooseStation(slot)
+                else { radio.setPreset(slot, null); statusText.text = "Preset ${slot + 1} cleared" }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun chooseStation(slot: Int) {
+        val current = radio.presets()[slot]
         val box = EditText(this).apply {
             hint = "Station name, e.g. Metro Radio"
             setSingleLine()
-            setText(radio.station?.name ?: "")
+            setText(current?.name ?: "")
         }
         AlertDialog.Builder(this)
-            .setTitle("Radio station")
-            .setMessage("Now: " + (radio.station?.name ?: "none chosen") + "\n\nType a station's name and tap Search.")
+            .setTitle("Preset ${slot + 1}")
+            .setMessage("Now: " + (current?.name ?: "empty") + "\n\nType a station's name and tap Search.")
             .setView(box)
             .setPositiveButton("Search") { _, _ ->
                 val q = box.text.toString().trim()
@@ -1028,9 +1074,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
                             AlertDialog.Builder(this)
                                 .setTitle("Pick a station")
                                 .setItems(list.map { it.name }.toTypedArray()) { _, i ->
+                                    radio.setPreset(slot, list[i])
                                     radio.choose(list[i])
-                                    statusText.text = "Radio station: ${list[i].name}"
-                                    if (playAfter || radio.playing) radio.play { msg -> radioMessage(msg) }
+                                    statusText.text = "Preset ${slot + 1}: ${list[i].name}"
+                                    radio.play { msg -> radioMessage(msg) }
                                     showRadio()
                                 }
                                 .setNegativeButton("Cancel", null)
@@ -1472,7 +1519,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
         radioButton = button("Radio") { radioPressed() }
-        radioButton.setOnLongClickListener { chooseStation(playAfter = false); true }
+        radioButton.setOnLongClickListener { radioPresets(); true }
         bar.addView(radioButton)
         turboButton = button("Turbo") { setTurbo(!engine.isOn) }
         bar.addView(turboButton)

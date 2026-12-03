@@ -35,6 +35,7 @@ class Radio(private val context: Context, private val prefs: SharedPreferences) 
     var sounding = false
         private set
 
+    /** The station the Radio button plays: whichever preset was picked last. */
     val station: Station?
         get() {
             val n = prefs.getString(KEY_NAME, null) ?: return null
@@ -44,6 +45,33 @@ class Radio(private val context: Context, private val prefs: SharedPreferences) 
 
     fun choose(s: Station) {
         prefs.edit().putString(KEY_NAME, s.name).putString(KEY_URL, s.url).apply()
+    }
+
+    /** Preset slots (PRESETS of them); empty slots are null. The first-ever station becomes preset 1. */
+    fun presets(): MutableList<Station?> {
+        val list = MutableList<Station?>(PRESETS) { null }
+        val raw = prefs.getString(KEY_PRESETS, null)
+        if (raw == null) {
+            list[0] = station
+            return list
+        }
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until minOf(arr.length(), PRESETS)) {
+                val o = arr.optJSONObject(i) ?: continue
+                list[i] = Station(o.getString("name"), o.getString("url"))
+            }
+        } catch (_: Exception) {}
+        return list
+    }
+
+    fun setPreset(slot: Int, s: Station?) {
+        val list = presets()
+        list[slot] = s
+        val arr = JSONArray()
+        for (st in list) arr.put(if (st == null) org.json.JSONObject.NULL
+            else org.json.JSONObject().put("name", st.name).put("url", st.url))
+        prefs.edit().putString(KEY_PRESETS, arr.toString()).apply()
     }
 
     /** Starts the chosen station; [status] gets short messages for the dash's status line. */
@@ -187,6 +215,8 @@ class Radio(private val context: Context, private val prefs: SharedPreferences) 
     companion object {
         const val KEY_NAME = "radioName"
         const val KEY_URL = "radioUrl"
+        const val KEY_PRESETS = "radioPresets"
+        const val PRESETS = 6
         private const val UA = "C1-Dash/1.0 (Android)"
         private val SERVERS = listOf(
             "de1.api.radio-browser.info", "fi1.api.radio-browser.info",
