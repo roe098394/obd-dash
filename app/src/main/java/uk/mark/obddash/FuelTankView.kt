@@ -178,28 +178,39 @@ class FuelTankView(context: Context) : View(context) {
         // Readout.
         val tx = canR + (w - canR) / 2
         text.setShadowLayer(h * 0.03f, 0f, 0f, 0xCC000000.toInt())
-        if (m != null && l != null) {
+        val sl = sinceLight
+        val room = (w - canR) * 0.92f
+        if (m != null && l != null && sl != null) {
+            // Fuel light is on: miles driven since then becomes the big number, in amber.
+            val num = if (sl < 10f) String.format(java.util.Locale.UK, "%.1f", sl)
+                      else String.format(java.util.Locale.UK, "%.0f", sl)
+            text.color = 0xFFFFB020.toInt()
+            text.textSize = h * 0.34f
+            val nw = text.measureText(num)
+            if (nw > room) text.textSize *= room / nw
+            c.drawText(num, tx, h * 0.48f, text)
+            text.color = Look.TEXT_LABEL
+            text.textSize = h * 0.13f
+            val lab = "since light"
+            val lw = text.measureText(lab)
+            if (lw > room) text.textSize *= room / lw
+            c.drawText(lab, tx, h * 0.64f, text)
+            text.color = if (low) GaugeView.RED else Color.WHITE
+            text.textSize = h * 0.15f
+            val rs = "$m mi left"
+            val rw = text.measureText(rs)
+            if (rw > room) text.textSize *= room / rw
+            c.drawText(rs, tx, h * 0.86f, text)
+        } else if (m != null && l != null) {
             text.color = if (low) GaugeView.RED else Color.WHITE
             text.textSize = h * 0.34f
             c.drawText("$m", tx, h * 0.48f, text)
             text.textSize = h * 0.13f
             text.color = Look.TEXT_LABEL
             c.drawText("miles", tx, h * 0.64f, text)
-            val sl = sinceLight
-            if (sl != null) {
-                // Fuel light is on: show miles driven since, in amber, shrunk to fit.
-                val s = String.format(java.util.Locale.UK, "light +%.1f mi", sl)
-                text.color = 0xFFFFB020.toInt()
-                text.textSize = h * 0.15f
-                val room = (w - canR) * 0.92f
-                val tw = text.measureText(s)
-                if (tw > room) text.textSize *= room / tw
-                c.drawText(s, tx, h * 0.86f, text)
-            } else {
-                text.color = if (low) GaugeView.RED else Color.WHITE
-                text.textSize = h * 0.15f
-                c.drawText(String.format(java.util.Locale.UK, "%.1f L", l), tx, h * 0.86f, text)
-            }
+            text.color = if (low) GaugeView.RED else Color.WHITE
+            text.textSize = h * 0.15f
+            c.drawText(String.format(java.util.Locale.UK, "%.1f L", l), tx, h * 0.86f, text)
         } else {
             text.color = Look.TEXT_LABEL
             text.textSize = h * 0.14f
