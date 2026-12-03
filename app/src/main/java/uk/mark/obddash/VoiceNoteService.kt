@@ -169,6 +169,10 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         lastWaChat = chat
         lastWaSender = sender
         lastWaTime = System.currentTimeMillis()
+        if (!summary) {
+            lastWhatsAppTime = lastWaTime
+            lastWhatsAppFrom = if (sender == chat) sender else "$sender in $chat"
+        }
 
         if (!prefs.getBoolean(KEY_ON, true)) return
         if (summary || kw < 0) return
@@ -405,6 +409,29 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         @Volatile var lastNotice = "none since the app started"
         @Volatile var lastResult = "nothing yet"
         @Volatile var running = false
+        /** When the last WhatsApp message came in, and who from, for the photo pop-up on the dash. */
+        @Volatile var lastWhatsAppTime = 0L
+        @Volatile var lastWhatsAppFrom = ""
+
+        private val IMAGE_EXT = listOf(".jpg", ".jpeg", ".png", ".webp")
+
+        /** Pictures people have sent on WhatsApp (not your own sent ones, not statuses or stickers). */
+        @Suppress("DEPRECATION")
+        fun allReceivedImages(): List<File> {
+            val root = Environment.getExternalStorageDirectory()
+            return listOf(
+                "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images",
+                "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Images",
+                "WhatsApp/Media/WhatsApp Images",
+                "WhatsApp Business/Media/WhatsApp Business Images",
+            ).map { File(root, it) }
+                .filter { it.isDirectory }
+                .flatMap { dir ->
+                    (dir.listFiles() ?: emptyArray()).filter { f ->
+                        f.isFile && f.length() > 0 && IMAGE_EXT.any { f.name.lowercase(Locale.UK).endsWith(it) }
+                    }
+                }
+        }
 
         private fun timeNow(): String = java.text.SimpleDateFormat("HH:mm:ss", Locale.UK).format(java.util.Date())
 

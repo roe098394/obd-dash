@@ -154,6 +154,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
         }
         buildUi()
+        startPhotoWatch()
         Hotspot.load(prefs)
         watchWifi()
         val bat = registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -234,6 +235,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
             try { (getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).unregisterNetworkCallback(it) } catch (_: Exception) {}
         }
         uiHandler.removeCallbacks(hotspotTimeout)
+        uiHandler.removeCallbacks(photoTick)
+        uiHandler.removeCallbacks(photoHide)
+        photoWorker.shutdownNow()
         super.onDestroy()
     }
 
@@ -1090,6 +1094,134 @@ class MainActivity : Activity(), ObdConnection.Listener {
             .show()
     }
 
+    // ---------- WhatsApp photo pop-up ----------
+    // When someone sends a picture on WhatsApp, show it over the dash for a minute,
+    // with a big see-through X to close it sooner.
+
+    private lateinit var screenFrame: android.widget.FrameLayout
+    private var photoView: android.widget.FrameLayout? = null
+    private val photoWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    @Volatile private var newestPhoto = -1L
+
+    private val photoTick = object : Runnable {
+        override fun run() {
+            if (!photoWorker.isShutdown) photoWorker.execute { checkPhotos() }
+            uiHandler.postDelayed(this, 4_000)
+        }
+    }
+    private val photoHide = Runnable { hidePhoto() }
+
+    private fun startPhotoWatch() {
+        uiHandler.postDelayed(photoTick, 3_000)
+    }
+
+    private fun checkPhotos() {
+        try {
+            val newest = VoiceNoteService.allReceivedImages().maxByOrNull { it.lastModified() } ?: return
+            val t = newest.lastModified()
+            if (newestPhoto < 0) { newestPhoto = t; return }   // first look: don't show old pictures
+            if (t <= newestPhoto) return
+            newestPhoto = t
+            // Only pictures that just came in (not ones saved or forwarded from long ago).
+            if (System.currentTimeMillis() - t > 5 * 60_000) return
+            // Wait until WhatsApp has finished writing it.
+            var last = -1L
+            for (i in 0 until 10) {
+                val now = newest.length()
+                if (now == last) break
+                last = now
+                Thread.sleep(400)
+            }
+            val bmp = loadScaled(newest) ?: return
+            val from = if (System.currentTimeMillis() - VoiceNoteService.lastWhatsAppTime < 5 * 60_000)
+                VoiceNoteService.lastWhatsAppFrom else ""
+            uiHandler.post { showPhoto(bmp, from) }
+        } catch (_: Exception) {}
+    }
+
+    /** Decodes the picture at about screen size, so big photos don't run the phone out of memory. */
+    private fun loadScaled(f: java.io.File): android.graphics.Bitmap? {
+        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts)
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+        val dm = resources.displayMetrics
+        val maxW = maxOf(dm.widthPixels, dm.heightPixels)
+        val maxH = minOf(dm.widthPixels, dm.heightPixels)
+        var sample = 1
+        while (opts.outWidth / (sample * 2) >= maxW || opts.outHeight / (sample * 2) >= maxH) sample *= 2
+        var bmp = android.graphics.BitmapFactory.decodeFile(f.absolutePath,
+            android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        // Turn it the right way up if the camera saved it sideways.
+        try {
+            val deg = when (android.media.ExifInterface(f.absolutePath).getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+            if (deg != 0f) {
+                val m = android.graphics.Matrix().apply { postRotate(deg) }
+                bmp = android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+            }
+        } catch (_: Exception) {}
+        return bmp
+    }
+
+    private fun showPhoto(bmp: android.graphics.Bitmap, from: String) {
+        if (!::screenFrame.isInitialized) return
+        hidePhoto()
+        val box = android.widget.FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(235, 0, 0, 0))
+            isClickable = true   // don't let taps fall through to the dash buttons underneath
+        }
+        box.addView(android.widget.ImageView(this).apply {
+            setImageBitmap(bmp)
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        }, android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.MATCH_PARENT))
+        if (from.isNotEmpty()) {
+            box.addView(TextView(this).apply {
+                text = "Photo from $from"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                typeface = Typeface.DEFAULT_BOLD
+                setShadowLayer(6f, 0f, 0f, Color.BLACK)
+                setBackgroundColor(Color.argb(120, 0, 0, 0))
+                setPadding(dp(14f), dp(6f), dp(14f), dp(6f))
+            }, android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12f) })
+        }
+        // Big, partly see-through X in the top-right corner.
+        val close = TextView(this).apply {
+            text = "\u2715"
+            gravity = Gravity.CENTER
+            setTextColor(Color.argb(230, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(Color.argb(110, 60, 60, 60))
+                setStroke(dp(2f), Color.argb(150, 255, 255, 255))
+            }
+            alpha = 0.75f
+            setOnClickListener { hidePhoto() }
+        }
+        box.addView(close, android.widget.FrameLayout.LayoutParams(dp(96f), dp(96f), Gravity.TOP or Gravity.END)
+            .apply { setMargins(0, dp(12f), dp(12f), 0) })
+        screenFrame.addView(box, android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.MATCH_PARENT))
+        photoView = box
+        uiHandler.postDelayed(photoHide, 60_000)
+    }
+
+    private fun hidePhoto() {
+        uiHandler.removeCallbacks(photoHide)
+        photoView?.let { screenFrame.removeView(it) }
+        photoView = null
+    }
+
     // ---------- Phone battery ----------
 
     private val batteryReceiver = object : BroadcastReceiver() {
@@ -1349,6 +1481,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
         // Hotspot button sits in the top-left corner, over the empty corner of the rev dial.
         val frame = android.widget.FrameLayout(this)
+        screenFrame = frame
         frame.addView(root)
         hotspotButton = button("") { hotspotPressed() }
         wifiIcon = WifiIconDrawable(resources.displayMetrics.density)
