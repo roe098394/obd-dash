@@ -123,7 +123,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private lateinit var updater: Updater
     private var lastSave = 0L
     private val engine = EngineSound()
-    private val radio by lazy { Radio(prefs) }
+    private val radio by lazy { Radio(this, prefs) }
     private lateinit var radioButton: Button
     private lateinit var turboButton: Button
     private var lastStatsSend = 0L
@@ -1009,11 +1009,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
             .setPositiveButton("Search") { _, _ ->
                 val q = box.text.toString().trim()
                 if (q.isEmpty()) return@setPositiveButton
-                statusText.text = "Looking for \"$q\"…"
+                statusText.text = "Looking for \"$q\" and checking which stations work…"
                 radio.search(q) { list, err ->
                     when {
                         list == null -> statusText.text = "Couldn't search for stations ($err). Check the hotspot."
-                        list.isEmpty() -> statusText.text = "No station found called \"$q\""
+                        list.isEmpty() -> statusText.text = "No working station found called \"$q\". Try another name."
                         else -> {
                             statusText.text = "Pick a station"
                             AlertDialog.Builder(this)

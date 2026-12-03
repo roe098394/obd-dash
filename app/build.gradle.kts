@@ -45,3 +45,9 @@ android {
         jvmTarget = "17"
     }
 }
+
+dependencies {
+    // Radio player: handles AAC, HLS and http->https redirects that MediaPlayer can't.
+    implementation("androidx.media3:media3-exoplayer:1.3.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.3.1")
+}
