@@ -12,6 +12,7 @@
 
     <queries>
         <package android:name="com.sagetech.mirroringapp" />
+        <package android:name="com.google.android.apps.maps" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

@@ -338,6 +338,16 @@ class MainActivity : Activity(), ObdConnection.Listener {
         startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
+    private fun openMaps() {
+        val i = packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
+            ?: Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q="))
+        try {
+            startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            statusText.text = "Couldn't find Google Maps on this phone – is it installed?"
+        }
+    }
+
     private fun isCharging(): Boolean {
         val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return true
         return i.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0
@@ -901,6 +911,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             }
         })
         bar.addView(button("Delm8") { openDelm8() })
+        bar.addView(button("Maps") { openMaps() })
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
         bar.addView(button("Setup") { setupMenu() })
