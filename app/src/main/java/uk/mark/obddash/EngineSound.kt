@@ -22,7 +22,7 @@ class EngineSound {
     /** Engine load 0..1: more load = louder and growlier. */
     @Volatile var load = 0f
     /** Overall loudness 0..1. Kept below full so sirens can still be heard. */
-    @Volatile var volume = 0.7f
+    @Volatile var volume = 1.0f
 
     @Volatile private var running = false
     @Volatile private var whoosh = false
@@ -113,7 +113,10 @@ class EngineSound {
                         s += (n - whooshLp) * whooshEnv * 0.35 * vol
                         whooshEnv *= 1.0 - 1.0 / (0.12 * rate)
                     }
-                    chunk[i] = (s.coerceIn(-1.0, 1.0) * 30000).toInt().toShort()
+                    // Loudness boost for a small speaker: push it hard into a soft limiter so it's
+                    // much louder overall without crackly clipping.
+                    s = tanh(s * 3.0)
+                    chunk[i] = (s * 32000).toInt().toShort()
                 }
                 track.write(chunk, 0, chunk.size)
             }
