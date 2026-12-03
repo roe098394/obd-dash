@@ -117,8 +117,14 @@ class ObdConnection(
                 val msg = e.message ?: e.javaClass.simpleName
                 closeSocket()
                 failures++
-                // Quick retries at first, then back off so Bluetooth is free for other things.
-                val wait = if (failures < 3) 3_000L else 30_000L
+                // Plugged in = in the car, so keep retrying quickly. A busy radio (e.g. music to a
+                // Bluetooth speaker) makes the odd attempt fail; waiting 30s after that was what
+                // made connecting feel so slow. Only ease off after a long run of failures.
+                val wait = when {
+                    failures < 10 -> 2_000L
+                    failures < 20 -> 8_000L
+                    else -> 20_000L
+                }
                 post { listener.onStatus("Not connected – retrying in ${wait / 1000}s ($msg)", false) }
                 if (!nap(wait)) break
             }
@@ -132,7 +138,9 @@ class ObdConnection(
      */
     @SuppressLint("MissingPermission")
     private fun connectSocket(dev: android.bluetooth.BluetoothDevice): BluetoothSocket {
-        val attempts: List<() -> BluetoothSocket> = listOf(
+        // A Bluetooth scan running (ours or the phone's) makes connecting very slow, so stop it.
+        try { if (adapter.isDiscovering) adapter.cancelDiscovery() } catch (_: Exception) {}
+        val all: List<() -> BluetoothSocket> = listOf(
             { dev.createRfcommSocketToServiceRecord(SPP) },
             { dev.createInsecureRfcommSocketToServiceRecord(SPP) },
             {
@@ -140,19 +148,24 @@ class ObdConnection(
                 m.invoke(dev, 1) as BluetoothSocket
             },
         )
+        // Try whichever way worked last time first, instead of failing through the others.
+        val first = goodMethod.coerceIn(0, all.size - 1)
+        val order = listOf(first) + all.indices.filter { it != first }
         var lastError: Exception? = null
-        for (make in attempts) {
+        for (i in order) {
+            val make = all[i]
             if (!running) break
             var sock: BluetoothSocket? = null
             try {
                 sock = make()
                 socket = sock
                 sock.connect()
+                goodMethod = i
                 return sock
             } catch (e: Exception) {
                 lastError = e
                 try { sock?.close() } catch (_: Exception) {}
-                try { Thread.sleep(700) } catch (_: InterruptedException) {}
+                try { Thread.sleep(300) } catch (_: InterruptedException) {}
             }
         }
         throw lastError ?: IOException("couldn't connect")
@@ -329,6 +342,8 @@ class ObdConnection(
         @Volatile private var current: ObdConnection? = null
         /** The protocol the car last answered on, tried first next time. */
         @Volatile private var goodProtocol: String? = null
+        /** Which socket type (0 secure, 1 insecure, 2 channel 1) connected last, tried first next time. */
+        @Volatile private var goodMethod: Int = 0
         private val logLines = ArrayDeque<String>()
 
         private fun addLog(cmd: String, reply: String) {
