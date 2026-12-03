@@ -94,6 +94,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Always landscape, even when opened over the lock screen or with the phone lying flat.
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Show the dash over the lock screen and switch the screen on, so it comes up in the car
         // without typing the phone's code. Other apps still need unlocking.
@@ -150,6 +152,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     override fun onResume() {
         super.onResume()
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         clockHandler.removeCallbacks(clockTick)
         clockTick.run()
         hideSystemBars()
