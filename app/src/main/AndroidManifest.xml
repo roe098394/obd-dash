@@ -24,6 +24,7 @@
 
     <application
         android:allowBackup="true"
+        android:usesCleartextTraffic="true"
         android:requestLegacyExternalStorage="true"
         android:icon="@drawable/ic_launcher"
         android:label="C1 Dash"

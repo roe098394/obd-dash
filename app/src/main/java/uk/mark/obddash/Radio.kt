@@ -22,6 +22,9 @@ class Radio(private val prefs: SharedPreferences) {
     private var player: MediaPlayer? = null
     var playing = false
         private set
+    /** True once sound is actually coming out (not just tuning in). */
+    var sounding = false
+        private set
 
     val station: Station?
         get() {
@@ -46,13 +49,27 @@ class Radio(private val prefs: SharedPreferences) {
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
             mp.setDataSource(s.url)
-            mp.setOnPreparedListener { if (player === it) { it.start(); status("Playing ${s.name}") } }
+            mp.setOnPreparedListener {
+                if (player === it) {
+                    it.setVolume(1f, 1f)
+                    it.start()
+                    sounding = true
+                    status("Playing ${s.name}")
+                }
+            }
             mp.setOnErrorListener { p, what, extra ->
-                if (player === p) { stop(); status("Radio: couldn't play ${s.name} ($what/$extra). Check the hotspot.") }
+                if (player === p) { stop(); status("Radio: couldn't play ${s.name} ($what/$extra). Try another station.") }
                 true
             }
             status("Tuning in to ${s.name}…")
             mp.prepareAsync()
+            // Never sit "on" in silence: give up if the stream hasn't started in 15 s.
+            main.postDelayed({
+                if (player === mp && !sounding) {
+                    stop()
+                    status("Radio: ${s.name} didn't start. Check the hotspot, or hold Radio to pick another station.")
+                }
+            }, 15_000)
         } catch (e: Exception) {
             stop()
             status("Radio: couldn't play ${s.name}")
@@ -61,6 +78,7 @@ class Radio(private val prefs: SharedPreferences) {
 
     fun stop() {
         playing = false
+        sounding = false
         player?.let { try { it.reset(); it.release() } catch (_: Exception) {} }
         player = null
     }

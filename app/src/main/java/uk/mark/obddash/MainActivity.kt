@@ -27,6 +27,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -971,13 +972,26 @@ class MainActivity : Activity(), ObdConnection.Listener {
         }
         if (radio.station == null) { chooseStation(playAfter = true); return }
         if (!wifiUp) statusText.text = "Radio needs the hotspot. Trying anyway…"
-        radio.play { msg -> statusText.text = msg; showRadio() }
+        radio.play { msg -> radioMessage(msg) }
+        showRadio()
+    }
+
+    /** Radio news goes on the status line and, if it's a problem, a pop-up so it isn't lost. */
+    private fun radioMessage(msg: String) {
+        statusText.text = msg
+        if (msg.startsWith("Radio:")) Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         showRadio()
     }
 
     private fun showRadio() {
         if (!::radioButton.isInitialized) return
         (radioButton.background as? BevelDrawable)?.indicator = if (radio.playing) Look.AMBER else Look.GREEN
+        // Show what the radio is doing on the button itself, as the status line is shared with the dongle.
+        radioButton.text = when {
+            radio.sounding -> "Radio ♪"
+            radio.playing -> "Tuning…"
+            else -> "Radio"
+        }
         radioButton.invalidate()
     }
 
@@ -1007,7 +1021,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                                 .setItems(list.map { it.name }.toTypedArray()) { _, i ->
                                     radio.choose(list[i])
                                     statusText.text = "Radio station: ${list[i].name}"
-                                    if (playAfter || radio.playing) radio.play { msg -> statusText.text = msg; showRadio() }
+                                    if (playAfter || radio.playing) radio.play { msg -> radioMessage(msg) }
                                     showRadio()
                                 }
                                 .setNegativeButton("Cancel", null)
