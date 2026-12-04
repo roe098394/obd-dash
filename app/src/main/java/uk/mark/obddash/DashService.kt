@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -22,7 +24,8 @@ import android.os.PowerManager
  *
  * A foreground service with a small "C1 Dash running" notification puts the whole app at
  * foreground priority, and a partial wake lock keeps the CPU awake so the dongle keeps being
- * read with the screen off. It only runs while the dash is open, and stops when it's closed.
+ * read with the screen off. The wake lock is only held while the phone is charging (the car is
+ * running); unplugged overnight, the phone sleeps normally. It only runs while the dash is open, and stops when it's closed.
  */
 class DashService : Service() {
 
@@ -41,17 +44,48 @@ class DashService : Service() {
         } catch (_: Exception) {
             // Missing Bluetooth permission on newer Android: fall back to an ordinary service.
         }
-        if (wakeLock == null) {
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            // Huawei only spares wake locks whose tag looks like a known app; a "LocationManagerService"
-            // style tag is a common trick, but a plain tag plus "launch manually" in phone settings works.
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "c1dash:obd").apply {
-                setReferenceCounted(false)
-                acquire()
+        if (!watching) {
+            val f = IntentFilter().apply {
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
             }
+            registerReceiver(powerReceiver, f)
+            watching = true
         }
+        // Only keep the CPU awake while charging (= car running). With the car off overnight
+        // the phone sleeps normally, so the battery isn't drained.
+        setAwake(isCharging())
         running = true
         return START_STICKY
+    }
+
+    private var watching = false
+
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            setAwake(intent.action == Intent.ACTION_POWER_CONNECTED)
+        }
+    }
+
+    private fun isCharging(): Boolean {
+        val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return false
+        return i.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0
+    }
+
+    private fun setAwake(on: Boolean) {
+        try {
+            if (on) {
+                if (wakeLock == null) {
+                    val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "c1dash:obd").apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                wakeLock?.let { if (!it.isHeld) it.acquire() }
+            } else {
+                wakeLock?.let { if (it.isHeld) it.release() }
+            }
+        } catch (_: Exception) {}
     }
 
     private fun buildNotification(text: String): Notification {
@@ -80,6 +114,7 @@ class DashService : Service() {
 
     override fun onDestroy() {
         running = false
+        if (watching) { try { unregisterReceiver(powerReceiver) } catch (_: Exception) {}; watching = false }
         try { wakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
         wakeLock = null
         super.onDestroy()
