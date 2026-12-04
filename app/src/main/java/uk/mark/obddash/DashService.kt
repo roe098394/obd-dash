@@ -50,16 +50,55 @@ class DashService : Service() {
                 addAction(Intent.ACTION_POWER_DISCONNECTED)
             }
             registerReceiver(powerReceiver, f)
+            val s = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            registerReceiver(screenReceiver, s)
             watching = true
         }
         // Only keep the CPU awake while charging (= car running). With the car off overnight
         // the phone sleeps normally, so the battery isn't drained.
         setAwake(isCharging())
         running = true
+        startUnlockWatch()
         return START_STICKY
     }
 
     private var watching = false
+
+    // ---------- swipe the lock screen away when Smart Lock trusts the phone ----------
+    // Each time the screen comes on, check every few seconds for up to 3 minutes (Smart Lock can
+    // be slow to notice the dongle). Only acts when the phone is already trusted – never skips a PIN.
+
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var unlockTries = 0
+    private val unlockTick = object : Runnable {
+        override fun run() {
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+            if (!km.isKeyguardLocked) return                  // already unlocked – done
+            if (Build.VERSION.SDK_INT >= 26 && !km.isDeviceLocked) {
+                try {
+                    startActivity(Intent(this@DashService, UnlockActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+                } catch (_: Exception) {}
+            }
+            if (++unlockTries < 45) handler.postDelayed(this, 4_000)
+        }
+    }
+
+    private fun startUnlockWatch() {
+        handler.removeCallbacks(unlockTick)
+        unlockTries = 0
+        handler.postDelayed(unlockTick, 1_000)
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_USER_PRESENT) handler.removeCallbacks(unlockTick)
+            else startUnlockWatch()
+        }
+    }
 
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -114,7 +153,12 @@ class DashService : Service() {
 
     override fun onDestroy() {
         running = false
-        if (watching) { try { unregisterReceiver(powerReceiver) } catch (_: Exception) {}; watching = false }
+        handler.removeCallbacksAndMessages(null)
+        if (watching) {
+            try { unregisterReceiver(powerReceiver) } catch (_: Exception) {}
+            try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
+            watching = false
+        }
         try { wakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
         wakeLock = null
         super.onDestroy()
