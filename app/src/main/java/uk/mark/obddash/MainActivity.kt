@@ -230,7 +230,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) { hideSystemBars(); dismissLockIfTrusted() }
     }
 
     override fun onDestroy() {
@@ -397,6 +397,20 @@ class MainActivity : Activity(), ObdConnection.Listener {
      * locked, so this is what makes the dash actually show on the radio. Smart Lock can take a
      * little while to notice the dongle, so keep trying for about a minute.
      */
+    /** If Smart Lock already trusts the phone, swipe the lock screen away now (the dash is showing). */
+    private fun dismissLockIfTrusted() {
+        if (Build.VERSION.SDK_INT < 26) return
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        if (km.isKeyguardLocked && !km.isDeviceLocked) {
+            try {
+                km.requestDismissKeyguard(this, object : android.app.KeyguardManager.KeyguardDismissCallback() {
+                    override fun onDismissSucceeded() { statusText.text = "Unlocked by Smart Lock" }
+                    override fun onDismissError() { statusText.text = "Unlock refused by the phone" }
+                })
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun unlockIfTrusted() {
         statusText.removeCallbacks(unlockTick)
         unlockTries = 0
@@ -1664,8 +1678,15 @@ class MainActivity : Activity(), ObdConnection.Listener {
             gravity = Gravity.CENTER
             setShadowLayer(4f, 0f, 2f, 0xCC000000.toInt())
         }
-        box.addView(lbl)
-        box.addView(value)
+        // Text shrinks to fit the tile instead of being cut off on smaller screens.
+        lbl.maxLines = 1
+        value.maxLines = 1
+        if (Build.VERSION.SDK_INT >= 26) {
+            lbl.setAutoSizeTextTypeUniformWithConfiguration(8, 14, 1, TypedValue.COMPLEX_UNIT_SP)
+            value.setAutoSizeTextTypeUniformWithConfiguration(10, 30, 1, TypedValue.COMPLEX_UNIT_SP)
+        }
+        box.addView(lbl, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(20f)))
+        box.addView(value, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
         lp.setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
         row.addView(box, lp)

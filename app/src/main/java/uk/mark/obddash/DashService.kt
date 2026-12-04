@@ -68,7 +68,7 @@ class DashService : Service() {
     private var watching = false
 
     // ---------- swipe the lock screen away when Smart Lock trusts the phone ----------
-    // Each time the screen comes on, check every few seconds for up to 3 minutes (Smart Lock can
+    // Each time the screen comes on (or the car starts), check every few seconds for ~30 s (Smart Lock can
     // be slow to notice the dongle). Only acts when the phone is already trusted – never skips a PIN.
 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -83,7 +83,8 @@ class DashService : Service() {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
                 } catch (_: Exception) {}
             }
-            if (++unlockTries < 45) handler.postDelayed(this, 4_000)
+            // A few tries over ~30 s is plenty; stops as soon as it's unlocked (check above).
+            if (++unlockTries < 8) handler.postDelayed(this, 4_000)
         }
     }
 
@@ -103,6 +104,7 @@ class DashService : Service() {
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             setAwake(intent.action == Intent.ACTION_POWER_CONNECTED)
+            if (intent.action == Intent.ACTION_POWER_CONNECTED) startUnlockWatch()
         }
     }
 
