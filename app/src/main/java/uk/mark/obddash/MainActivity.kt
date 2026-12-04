@@ -42,6 +42,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private var todayLitres = 0.0
     /** Fuel put in today (£), from Add fuel, for the stats page. */
     private var todayFuelBought = 0.0
+    /** Today's work day: first and last time the car was running (wall-clock ms, 0 = not yet). */
+    private var shiftStart = 0L
+    private var shiftEnd = 0L
     private lateinit var timerText: TextView
     private lateinit var timerLabel: TextView
 
@@ -168,6 +171,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
         driveSec = prefs.getFloat("driveSec", 0f).toDouble()
         todayLitres = prefs.getFloat("todayLitres", 0f).toDouble()
         todayFuelBought = prefs.getFloat("todayFuelBought", 0f).toDouble()
+        shiftStart = prefs.getLong("shiftStart", 0L)
+        shiftEnd = prefs.getLong("shiftEnd", 0L)
         throttleMin = prefs.getInt("throttleMin", 100)
         fuel = FuelTracker(prefs)
         showFuel()
@@ -346,6 +351,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
             saveToday()
             fuel.save()
             lastSave = now
+        }
+        // Work day: from the first time the car runs today to the last.
+        if ((r.rpm ?: 0) > 300) {
+            val wall = System.currentTimeMillis()
+            if (shiftStart == 0L) shiftStart = wall
+            shiftEnd = wall
         }
         checkWarnings(r)
         shiftBeep(r)
@@ -931,6 +942,14 @@ class MainActivity : Activity(), ObdConnection.Listener {
         .put("fuelBought", Math.round(todayFuelBought * 100) / 100.0)
         .put("fuelPrice", Math.round(fuel.lastPricePence * 10) / 10.0)
         .apply {
+            if (shiftStart > 0 && shiftEnd > shiftStart) {
+                val hm = SimpleDateFormat("HH:mm", Locale.UK)
+                put("workStart", hm.format(Date(shiftStart)))
+                put("workEnd", hm.format(Date(shiftEnd)))
+                put("workMins", ((shiftEnd - shiftStart) / 60_000).toInt())
+            }
+        }
+        .apply {
             // Fuel left in the tank, for the gauge on the stats page.
             fuel.litres?.let { put("tankLitres", Math.round(it * 10) / 10.0); put("tankSize", FuelTracker.TANK_LITRES) }
             fuel.milesLeft?.let { put("milesLeft", it.toInt()) }
@@ -1118,6 +1137,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
             driveSec = 0.0
             todayLitres = 0.0
             todayFuelBought = 0.0
+            shiftStart = 0L
+            shiftEnd = 0L
             saveToday()
         }
     }
@@ -1126,7 +1147,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
         prefs.edit().putString("todayDate", todayDate).putFloat("todayKm", todayKm.toFloat())
             .putFloat("idleSec", idleSec.toFloat()).putFloat("driveSec", driveSec.toFloat())
             .putFloat("todayLitres", todayLitres.toFloat())
-            .putFloat("todayFuelBought", todayFuelBought.toFloat()).apply()
+            .putFloat("todayFuelBought", todayFuelBought.toFloat())
+            .putLong("shiftStart", shiftStart).putLong("shiftEnd", shiftEnd).apply()
     }
 
     private fun showToday() {
