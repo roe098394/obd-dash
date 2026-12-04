@@ -165,6 +165,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
         Hotspot.load(prefs)
         watchWifi()
         val bat = registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        // Battery-level updates can be held back while the screen is off, so also listen for the
+        // charger actually being pulled (car switched off) – that one always comes through.
+        registerReceiver(unplugReceiver, IntentFilter(Intent.ACTION_POWER_DISCONNECTED))
         bat?.let { showBattery(it) }
 
         todayDate = prefs.getString("todayDate", "") ?: ""
@@ -245,6 +248,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         saveToday()
         try { unregisterReceiver(installReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(unplugReceiver) } catch (_: Exception) {}
         netCallback?.let {
             try { (getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).unregisterNetworkCallback(it) } catch (_: Exception) {}
         }
@@ -1368,6 +1372,17 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     /** Last known charger state, so the radio only stops on an actual unplug. */
     private var wasPlugged: Boolean? = null
+
+    private val unplugReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            wasPlugged = false
+            if (radio.playing) {
+                radio.stop()
+                statusText.text = "Charger off – radio stopped"
+                showRadio()
+            }
+        }
+    }
 
     private fun showBattery(i: Intent) {
         val level = i.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
