@@ -48,6 +48,23 @@
             </intent-filter>
         </activity>
 
+        <!-- C1 Home: the car-radio home screen. -->
+        <activity
+            android:name=".LauncherActivity"
+            android:exported="true"
+            android:label="C1 Home"
+            android:screenOrientation="landscape"
+            android:launchMode="singleTask"
+            android:stateNotNeeded="true"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|density|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".DashService"
             android:exported="false"
