@@ -33,6 +33,9 @@
         android:label="C1 Dash"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
 
+        <!-- Huawei/EMUI: let the dash draw into the camera-notch strip instead of leaving it black. -->
+        <meta-data android:name="android.notch_support" android:value="true" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
