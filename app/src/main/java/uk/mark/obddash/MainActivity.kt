@@ -397,30 +397,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         statusText.postDelayed(unlockTick, 1500)
     }
 
-    // ---------- Delm8 button ----------
-
-    /** Opens the Delm8 app on this phone (found by its name, so the exact package doesn't matter). */
-    private fun openDelm8() {
-        val pm = packageManager
-        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val match = try {
-            pm.queryIntentActivities(launcher, 0).firstOrNull {
-                val label = it.loadLabel(pm).toString().lowercase(Locale.UK).replace(" ", "")
-                label.contains("delm8") || label.contains("delmate") || it.activityInfo.packageName.lowercase(Locale.UK).contains("delm8")
-            }
-        } catch (_: Exception) { null }
-        if (match == null) {
-            statusText.text = "Couldn't find Delm8 on this phone – is it installed?"
-            return
-        }
-        val i = pm.getLaunchIntentForPackage(match.activityInfo.packageName)
-        if (i == null) {
-            statusText.text = "Couldn't open Delm8"
-            return
-        }
-        holdLandscape()
-        startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
+    // ---------- Maps button ----------
 
     private fun openMaps() {
         val i = packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
@@ -1552,7 +1529,6 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 statusText.text = "Not connected to the car yet"
             }
         })
-        bar.addView(button("Delm8") { openDelm8() })
         bar.addView(button("Maps") { openMaps() })
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
