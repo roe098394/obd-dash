@@ -1522,9 +1522,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
         }
         clockText = TextView(this).apply {
             setTextColor(Color.WHITE)
-            textSize = 30f
+            textSize = 26f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(6f), 0, dp(14f), 0)
+            setPadding(dp(6f), 0, dp(10f), 0)
         }
         bar.addView(clockText)
         batteryText = TextView(this).apply {
@@ -1548,7 +1548,6 @@ class MainActivity : Activity(), ObdConnection.Listener {
             maxLines = 1
             text = "Starting…"
         }
-        bar.addView(statusText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         bar.addView(button("Faults") {
             if (connected) {
                 obd?.requestCodes()
@@ -1565,12 +1564,32 @@ class MainActivity : Activity(), ObdConnection.Listener {
         turboButton = button("Turbo") { setTurbo(!engine.isOn) }
         bar.addView(turboButton)
         bar.addView(button("Setup") { setupMenu() })
+        // Since the screen was made squarer for the car radio there isn't room for every button at
+        // its natural width, so the buttons share whatever is left after the clock and countdown,
+        // and their text shrinks to fit rather than pushing Radio/Turbo/Setup off the edge.
+        for (i in 0 until bar.childCount) {
+            val b = bar.getChildAt(i) as? Button ?: continue
+            b.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                .apply { setMargins(dp(3f), dp(4f), dp(3f), dp(4f)) }
+            b.minWidth = 0
+            b.minimumWidth = 0
+            b.maxLines = 1
+            b.setPadding(dp(4f), 0, dp(4f), dp(4f))
+            if (Build.VERSION.SDK_INT >= 26) {
+                b.setAutoSizeTextTypeUniformWithConfiguration(9, 15, 1, TypedValue.COMPLEX_UNIT_SP)
+            }
+        }
         root.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52f)))
 
         // Hotspot button sits in the top-left corner, over the empty corner of the rev dial.
         val frame = android.widget.FrameLayout(this)
         screenFrame = frame
         frame.addView(root)
+        // Status line ("Connecting to dongle…" etc.) sits just above the button bar, under the dial.
+        frame.addView(statusText, android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START
+        ).apply { setMargins(dp(12f), 0, 0, dp(54f)) })
         hotspotButton = button("") { hotspotPressed() }
         wifiIcon = WifiIconDrawable(resources.displayMetrics.density)
         hotspotButton.setCompoundDrawablesWithIntrinsicBounds(wifiIcon, null, null, null)
