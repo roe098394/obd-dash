@@ -61,6 +61,9 @@ class DashService : Service() {
         // the phone sleeps normally, so the battery isn't drained.
         setAwake(isCharging())
         running = true
+        // Keep the whole phone sideways while the dash runs, so the radio's mirror always
+        // starts in landscape (full picture, touches land in the right place).
+        LandscapeLock.hold(this)
         startUnlockWatch()
         return START_STICKY
     }
