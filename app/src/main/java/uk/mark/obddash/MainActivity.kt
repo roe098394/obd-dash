@@ -590,15 +590,45 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     private fun fuelMenu() {
+        val now = fuel.litres?.let { String.format(Locale.UK, "%.1f L in the tank", it) } ?: "Tank level not set"
         AlertDialog.Builder(this)
-            .setTitle("Fuel")
-            .setMessage(String.format(Locale.UK, "Averaging %.0f mpg.\nFirst time: tap \"Fuel light just came on\" when it lights, then add fuel as normal. It gets more accurate each time the light comes on.", fuel.mpg))
-            .setPositiveButton("I've added fuel") { _, _ -> addFuelDialog() }
-            .setNeutralButton("Fuel light just came on") { _, _ ->
-                fuel.fuelLightOn()
-                showFuel()
+            .setTitle(String.format(Locale.UK, "Fuel — %s, averaging %.0f mpg", now, fuel.mpg))
+            .setItems(arrayOf("I've added fuel", "Fuel light just came on", "Set fuel level (litres)", "Close")) { _, which ->
+                when (which) {
+                    0 -> addFuelDialog()
+                    1 -> { fuel.fuelLightOn(); showFuel() }
+                    2 -> setFuelLevelDialog()
+                }
             }
-            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    /** Type in how many litres are in the tank right now. */
+    private fun setFuelLevelDialog() {
+        val box = android.widget.EditText(this).apply {
+            hint = "Litres (tank holds 35)"
+            fuel.litres?.let { setText(String.format(Locale.UK, "%.1f", it)) }
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        val wrap = LinearLayout(this).apply {
+            setPadding(dp(20f), dp(8f), dp(20f), 0)
+            addView(box, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Fuel in the tank now (litres)")
+            .setView(wrap)
+            .setPositiveButton("Set") { _, _ ->
+                val l = box.text.toString().toDoubleOrNull()
+                if (l != null && l >= 0 && l <= FuelTracker.TANK_LITRES) {
+                    fuel.setLitres(l)
+                    lastSaid.remove("fuel")
+                    showFuel()
+                    statusText.text = String.format(Locale.UK, "Fuel set to %.1f litres", l)
+                } else {
+                    statusText.text = "Type a number from 0 to 35"
+                }
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 

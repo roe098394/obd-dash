@@ -64,6 +64,12 @@ class FuelTracker(private val prefs: SharedPreferences) {
         save()
     }
 
+    /** Set the tank to a known level by hand (e.g. after moving the dash to another phone profile). */
+    fun setLitres(l: Double) {
+        litres = l.coerceIn(0.0, TANK_LITRES)
+        save()
+    }
+
     /** The fuel light has just come on: about 5 litres left. Re-tune the estimate from this. */
     fun fuelLightOn() {
         val known = litres
