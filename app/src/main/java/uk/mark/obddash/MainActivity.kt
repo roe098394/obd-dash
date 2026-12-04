@@ -118,10 +118,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     private lateinit var clockText: TextView
+    private lateinit var xmasText: TextView
     private val clockHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val clockTick = object : Runnable {
         override fun run() {
             clockText.text = SimpleDateFormat("HH:mm", Locale.UK).format(Date())
+            showXmas()
             clockHandler.postDelayed(this, 10_000)
         }
     }
@@ -186,6 +188,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
         showToday()
         if (prefs.getBoolean("turbo", false)) setTurbo(true)
 
+        // Keep the whole app running (dongle, warnings, beeps) when the phone locks or the dash is behind Maps.
+        DashService.start(this)
+
         updater = Updater(this)
         val filter = IntentFilter(Updater.ACTION_INSTALL)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(installReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -236,6 +241,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         radio.stop()
         clockHandler.removeCallbacks(clockTick)
         obd?.stop()
+        DashService.stop(this)
         saveToday()
         try { unregisterReceiver(installReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
@@ -435,6 +441,20 @@ class MainActivity : Activity(), ObdConnection.Listener {
         val v = landscapeHold ?: return
         landscapeHold = null
         try { (applicationContext.getSystemService(WINDOW_SERVICE) as WindowManager).removeView(v) } catch (_: Exception) { }
+    }
+
+    /** Days until Christmas, next to the clock. Only shown in the last 60 days before it. */
+    private fun showXmas() {
+        val today = java.time.LocalDate.now()
+        var xmas = java.time.LocalDate.of(today.year, 12, 25)
+        if (today.isAfter(xmas)) xmas = xmas.plusYears(1)
+        val days = java.time.temporal.ChronoUnit.DAYS.between(today, xmas)
+        xmasText.text = when {
+            days == 0L -> "\uD83C\uDF84 Merry Christmas!"
+            days == 1L -> "\uD83C\uDF84 1 day"
+            else -> "\uD83C\uDF84 $days days"
+        }
+        xmasText.visibility = if (days <= 60) View.VISIBLE else View.GONE
     }
 
     private fun isCharging(): Boolean {
@@ -1515,6 +1535,13 @@ class MainActivity : Activity(), ObdConnection.Listener {
             text = "--%"
         }
         bar.addView(batteryText)
+        xmasText = TextView(this).apply {
+            setTextColor(Color.rgb(255, 80, 80))
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, dp(14f), 0)
+        }
+        bar.addView(xmasText)
         statusText = TextView(this).apply {
             setTextColor(GaugeView.GREY)
             textSize = 15f
