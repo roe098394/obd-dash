@@ -62,10 +62,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             main.removeCallbacksAndMessages(null)
             // Wake the phone and open the mirroring app first: when the phone's asleep as the
             // radio powers up, the mirroring app doesn't start by itself and the radio stays black.
-            // Turn the phone sideways first and give it a moment to rotate: if the mirror connects
-            // while the phone is upright, the radio sets up for portrait (tiny picture, touches off).
-            main.postDelayed({ if (usbDataConnected()) { wakeScreen(); LandscapeLock.hold(this@VoiceNoteService) } }, 1_000)
-            main.postDelayed({ if (usbDataConnected()) { wakeScreen(); launchMirroring() } }, 4_000)
+            main.postDelayed({ if (usbDataConnected()) { wakeScreen(); launchMirroring() } }, 2_000)
             for (delay in longArrayOf(10_000, 18_000, 28_000, 42_000)) {
                 main.postDelayed({ if (usbDataConnected()) launchDash() }, delay)
             }
