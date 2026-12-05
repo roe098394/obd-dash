@@ -1,0 +1,177 @@
+package uk.mark.obddash
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+
+/**
+ * The companion's voice. With an ElevenLabs key it uses a natural paid voice (picked in the
+ * companion's settings); without one, or if there's no signal, it falls back to the phone's own
+ * voice. Plays as media, so it comes out of the Bluetooth speaker like the radio.
+ */
+class Voice(private val context: Context, private val prefs: SharedPreferences) {
+
+    private val main = Handler(Looper.getMainLooper())
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var player: MediaPlayer? = null
+    private var pendingDone: (() -> Unit)? = null
+    @Volatile private var generation = 0
+
+    init {
+        tts = TextToSpeech(context.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                tts?.language = Locale.UK
+                ttsReady = true
+            }
+        }
+        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) { main.post { finish() } }
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) { main.post { finish() } }
+        })
+    }
+
+    private fun elevenKey() = prefs.getString(KEY_ELEVEN, "")?.trim() ?: ""
+    fun voiceId(): String = prefs.getString(KEY_VOICE_ID, DEFAULT_VOICE)?.ifEmpty { DEFAULT_VOICE } ?: DEFAULT_VOICE
+    fun voiceName(): String = prefs.getString(KEY_VOICE_NAME, DEFAULT_VOICE_NAME) ?: DEFAULT_VOICE_NAME
+    val usingPaid: Boolean get() = elevenKey().isNotEmpty()
+
+    /** Says [text]; [done] runs once it's finished (or failed), on the main thread. */
+    fun say(text: String, done: () -> Unit) {
+        stop()
+        pendingDone = done
+        val gen = ++generation
+        if (text.isBlank()) { finish(); return }
+        if (!usingPaid) { phoneSay(text); return }
+        Thread({
+            val file = fetchPaid(text)
+            main.post {
+                if (gen != generation) return@post
+                if (file == null) phoneSay(text) else play(file)
+            }
+        }, "voice").start()
+    }
+
+    fun stop() {
+        generation++
+        try { tts?.stop() } catch (_: Exception) {}
+        player?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
+        player = null
+        pendingDone = null
+    }
+
+    fun shutdown() {
+        stop()
+        tts?.shutdown()
+        tts = null
+    }
+
+    private fun finish() {
+        val d = pendingDone
+        pendingDone = null
+        d?.invoke()
+    }
+
+    private fun phoneSay(text: String) {
+        if (!ttsReady) { finish(); return }
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "companion")
+    }
+
+    private fun play(f: File) {
+        try {
+            val mp = MediaPlayer()
+            mp.setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            mp.setDataSource(f.absolutePath)
+            mp.setOnCompletionListener { finish() }
+            mp.setOnErrorListener { _, _, _ -> finish(); true }
+            mp.prepare()
+            mp.start()
+            player = mp
+        } catch (e: Exception) {
+            finish()
+        }
+    }
+
+    /** Asks ElevenLabs to read the text out; returns the MP3 file or null on any problem. */
+    private fun fetchPaid(text: String): File? = try {
+        val conn = (URL("https://api.elevenlabs.io/v1/text-to-speech/${voiceId()}?output_format=mp3_44100_128")
+            .openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 10_000
+            readTimeout = 30_000
+            doOutput = true
+            setRequestProperty("xi-api-key", elevenKey())
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "audio/mpeg")
+        }
+        val body = JSONObject().put("text", text).put("model_id", "eleven_flash_v2_5")
+        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        if (conn.responseCode in 200..299) {
+            val f = File(context.cacheDir, "companion_say.mp3")
+            conn.inputStream.use { inp -> f.outputStream().use { inp.copyTo(it) } }
+            conn.disconnect()
+            f
+        } else { conn.disconnect(); null }
+    } catch (e: Exception) { null }
+
+    data class VoiceChoice(val id: String, val name: String, val about: String)
+
+    /** The voices on his ElevenLabs account (including their ready-made ones), for the picker. */
+    fun listVoices(done: (List<VoiceChoice>?, String?) -> Unit) {
+        val k = elevenKey()
+        if (k.isEmpty()) { done(null, "Add an ElevenLabs key first"); return }
+        Thread({
+            try {
+                val conn = (URL("https://api.elevenlabs.io/v1/voices").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 10_000
+                    readTimeout = 20_000
+                    setRequestProperty("xi-api-key", k)
+                }
+                val code = conn.responseCode
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+                conn.disconnect()
+                if (code !in 200..299) { main.post { done(null, "ElevenLabs said $code") }; return@Thread }
+                val arr = JSONObject(body).getJSONArray("voices")
+                val list = ArrayList<VoiceChoice>()
+                for (i in 0 until arr.length()) {
+                    val v = arr.getJSONObject(i)
+                    val labels = v.optJSONObject("labels")
+                    val about = listOfNotNull(
+                        labels?.optString("accent")?.takeIf { it.isNotEmpty() },
+                        labels?.optString("gender")?.takeIf { it.isNotEmpty() },
+                        labels?.optString("age")?.takeIf { it.isNotEmpty() },
+                    ).joinToString(", ")
+                    list.add(VoiceChoice(v.getString("voice_id"), v.optString("name", "Voice"), about))
+                }
+                // British voices first.
+                list.sortByDescending { it.about.contains("british", ignoreCase = true) }
+                main.post { done(list, null) }
+            } catch (e: Exception) {
+                main.post { done(null, "Couldn't reach ElevenLabs (${e.javaClass.simpleName})") }
+            }
+        }, "voices").start()
+    }
+
+    companion object {
+        const val KEY_ELEVEN = "companionElevenKey"
+        const val KEY_VOICE_ID = "companionVoiceId"
+        const val KEY_VOICE_NAME = "companionVoiceName"
+        /** ElevenLabs' ready-made "George": a warm British man's voice. */
+        const val DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb"
+        const val DEFAULT_VOICE_NAME = "George (British)"
+    }
+}

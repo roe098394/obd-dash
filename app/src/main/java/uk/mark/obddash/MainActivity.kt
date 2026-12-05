@@ -323,11 +323,18 @@ class MainActivity : Activity(), ObdConnection.Listener {
             sendStats(force = true)   // engine off / end of a drive: send the day's miles
         }
         this.connected = connected
+        CarState.connected = connected
         statusText.text = if (connected && text == "Connected") "Connected  ●" else text
         statusText.setTextColor(if (connected) GREEN else GaugeView.GREY)
     }
 
     override fun onReading(r: ObdConnection.Reading) {
+        CarState.rpm = r.rpm
+        CarState.speedKmh = r.speedKmh
+        CarState.coolantC = r.coolantC
+        CarState.intakeC = r.intakeC
+        CarState.loadPct = r.loadPct
+        CarState.volts = r.volts
         tempGauge.value = r.coolantC?.toFloat()
         fuelTank.onSpeed(r.speedKmh)
         rpmGauge.value = r.rpm?.toFloat()
@@ -419,6 +426,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
         statusText.removeCallbacks(unlockTick)
         unlockTries = 0
         statusText.postDelayed(unlockTick, 1500)
+    }
+
+    // ---------- Companion ----------
+
+    private fun openCompanion() {
+        startActivity(Intent(this, CompanionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
     }
 
     // ---------- Maps button ----------
@@ -554,6 +567,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     override fun onAutoCodes(codes: List<String>) {
         val known = prefs.getStringSet("knownCodes", emptySet()) ?: emptySet()
         val fresh = codes.filter { it !in known }
+        CarState.faultCodes = codes
         prefs.edit().putStringSet("knownCodes", codes.toSet()).apply()
         if (fresh.isNotEmpty()) {
             val spoken = fresh.joinToString(", ") { it.toCharArray().joinToString(" ") }
@@ -605,6 +619,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
         fuelTank.low = (m != null && m < 25) || (since != null && since >= FUEL_LIGHT_WARN_MILES)
         fuelTank.sinceLight = fuel.milesSinceLight?.toFloat()
         fuelTank.fraction = l?.let { (it / FuelTracker.TANK_LITRES).toFloat() }
+        CarState.litres = l
+        CarState.milesLeft = m
+        CarState.milesSinceLight = since
+        CarState.mpg = fuel.mpg
+        CarState.pricePence = fuel.lastPricePence
     }
 
     private fun fuelMenu() {
@@ -694,6 +713,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     override fun onCodes(codes: List<String>) {
+        CarState.faultCodes = codes
         val b = AlertDialog.Builder(this).setTitle("Fault codes")
         if (codes.isEmpty()) {
             b.setMessage("No fault codes stored. 👍")
@@ -706,6 +726,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     override fun onCleared(ok: Boolean) {
+        if (ok) CarState.faultCodes = emptyList()
         AlertDialog.Builder(this)
             .setTitle(if (ok) "Codes cleared" else "Couldn't clear")
             .setMessage(
@@ -1202,6 +1223,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
         costText.text = String.format(Locale.UK, "£%.2f", pounds)
         idleText.text = hm(idleSec)
         driveText.text = hm(driveSec)
+        CarState.todayMiles = todayKm * KM_TO_MI
+        CarState.driveMins = (driveSec / 60).toInt()
+        CarState.idleMins = (idleSec / 60).toInt()
+        CarState.fuelCostToday = pounds
     }
 
     private fun hm(sec: Double): String {
@@ -1615,6 +1640,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             }
         })
         bar.addView(button("Maps") { openMaps() })
+        bar.addView(button(prefs.getString(Brain.KEY_NAME, "Pip")?.ifEmpty { "Pip" } ?: "Pip") { openCompanion() })
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
         radioButton = button("Radio") { radioPressed() }
