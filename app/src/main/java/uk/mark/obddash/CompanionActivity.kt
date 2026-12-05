@@ -85,10 +85,31 @@ class CompanionActivity : Activity() {
         ears = Ears(this, prefs)
         voice = Voice(this, prefs)
         buildUi()
+        registerReceiver(powerReceiver, android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        })
+    }
+
+    private val powerReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.action == Intent.ACTION_POWER_CONNECTED) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                saidText.text = ""
+                if (state == State.IDLE && mode != MODE_TAP) handler.postDelayed({ startListening(handsFree = true) }, 1500)
+            } else {
+                // Off charge: let the screen sleep and stop listening in the background.
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (state == State.LISTENING && listeningHandsFree) { ears.stop(); setState(State.IDLE) }
+                saidText.text = "Battery saver – tap Talk"
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        if (Power.charging(this)) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         visible = true
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         hideSystemBars()
@@ -113,6 +134,7 @@ class CompanionActivity : Activity() {
 
     override fun onDestroy() {
         if (VoiceNoteService.companion === noteHook) VoiceNoteService.companion = null
+        try { unregisterReceiver(powerReceiver) } catch (_: Exception) {}
         ears.stop()
         voice.shutdown()
         handler.removeCallbacksAndMessages(null)
@@ -208,6 +230,12 @@ class CompanionActivity : Activity() {
 
     private fun startListening(handsFree: Boolean) {
         if (!visible || state != State.IDLE) return
+        // Battery saver: hands-free listening only while the phone's charging (car on) and not
+        // nearly flat. Tap to talk still works.
+        if (handsFree && !Power.handsFreeOk(this)) {
+            saidText.text = "Battery saver – tap Talk (hands-free comes back when it's charging)"
+            return
+        }
         // A WhatsApp voice note is playing: wait for it, or the phone's "call mode" mic would
         // send the note to the earpiece instead of the car speakers.
         if (VoiceNoteService.playingNote) {
@@ -551,6 +579,8 @@ class CompanionActivity : Activity() {
         strip.addView(clockText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.6f))
         iphoneButton = smallButton("") { iphonePressed() }
         strip.addView(iphoneButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT))
+        strip.addView(smallButton("💡") { startActivity(Intent(this, LightActivity::class.java)) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT))
         strip.addView(smallButton("⚙") { settings() },
             LinearLayout.LayoutParams(dp(56f), LinearLayout.LayoutParams.MATCH_PARENT))
         root.addView(strip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(54f)))

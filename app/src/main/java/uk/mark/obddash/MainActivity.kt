@@ -168,7 +168,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
         val bat = registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         // Battery-level updates can be held back while the screen is off, so also listen for the
         // charger actually being pulled (car switched off) – that one always comes through.
-        registerReceiver(unplugReceiver, IntentFilter(Intent.ACTION_POWER_DISCONNECTED))
+        registerReceiver(unplugReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+        })
+        if (!Power.charging(this)) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         bat?.let { showBattery(it) }
 
         todayDate = prefs.getString("todayDate", "") ?: ""
@@ -1410,6 +1414,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     private val unplugReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_POWER_CONNECTED) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                return
+            }
+            // Battery saver: off charge (car off), let the screen go to sleep.
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             wasPlugged = false
             if (radio.playing) {
                 radio.stop()
@@ -1725,6 +1735,15 @@ class MainActivity : Activity(), ObdConnection.Listener {
             android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, dp(44f), Gravity.TOP or Gravity.START
         ).apply { setMargins(dp(10f), dp(58f), 0, 0) })
         updateIphoneButton()
+
+        // And under that: footwell light (turns the screen into a lamp).
+        val lightButton = button("💡") { startActivity(Intent(this, LightActivity::class.java)) }
+        lightButton.minWidth = 0
+        lightButton.minimumWidth = 0
+        lightButton.setPadding(dp(12f), 0, dp(12f), dp(4f))
+        frame.addView(lightButton, android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, dp(44f), Gravity.TOP or Gravity.START
+        ).apply { setMargins(dp(10f), dp(108f), 0, 0) })
 
         setContentView(frame)
         hideSystemBars()
