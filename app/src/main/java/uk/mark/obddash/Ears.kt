@@ -278,7 +278,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 val started = System.currentTimeMillis()
 
                 while (mine == session) {
-                    val n = rec.read(frame, 0, frame.size)
+                    val n = rec!!.read(frame, 0, frame.size)
                     if (n <= 0) continue
                     var sum = 0L
                     for (i in 0 until n) sum += abs(frame[i].toInt())
@@ -291,8 +291,8 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                         if (firstMs >= 1500) {
                             switched = true
                             if (firstSum / (firstMs / 20) < 3.0) {
-                                try { rec.stop() } catch (_: Exception) {}
-                                rec.release()
+                                try { rec!!.stop() } catch (_: Exception) {}
+                                rec!!.release()
                                 source = MediaRecorder.AudioSource.MIC
                                 rec = open(source)
                                 if (rec.state != AudioRecord.STATE_INITIALIZED) break
@@ -322,8 +322,8 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                         if (quietMs >= 1100 || talkMs >= 15_000) break
                     }
                 }
-                try { rec.stop() } catch (_: Exception) {}
-                rec.release(); rec = null; micOpen = false
+                try { rec!!.stop() } catch (_: Exception) {}
+                rec!!.release(); rec = null; micOpen = false
                 if (!car) boostOff()   // done with the mic: let the radio play normally again
                 lastReport = (if (car) "car mic" else "phone mic") +
                     (if (switched && source == MediaRecorder.AudioSource.MIC) " (2nd try)" else "") +
