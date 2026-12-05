@@ -65,13 +65,40 @@ class Voice(private val context: Context, private val prefs: SharedPreferences) 
         val gen = ++generation
         if (text.isBlank()) { finish(); return }
         if (!usingPaid) { phoneSay(text); return }
+        // Fetch the first sentence on its own so he starts talking sooner, and get the rest
+        // ready while he's saying it.
+        val parts = splitFirst(text)
+        val files = arrayOfNulls<File>(parts.size)
+        val ready = BooleanArray(parts.size)
+        var waitingFor = 0
+        fun playPart(i: Int) {
+            if (gen != generation) return
+            if (i >= parts.size) { finish(); return }
+            if (!ready[i]) { waitingFor = i; return }
+            waitingFor = -1
+            val f = files[i]
+            if (f == null) { phoneSay(parts.drop(i).joinToString(" ")); return }
+            play(f) { playPart(i + 1) }
+        }
         Thread({
-            val file = fetchPaid(text)
-            main.post {
-                if (gen != generation) return@post
-                if (file == null) phoneSay(text) else play(file)
+            for (i in parts.indices) {
+                if (gen != generation) return@Thread
+                val f = fetchPaid(parts[i], i)
+                main.post {
+                    if (gen != generation) return@post
+                    files[i] = f
+                    ready[i] = true
+                    if (waitingFor == i) playPart(i)
+                }
             }
         }, "voice").start()
+    }
+
+    /** First sentence, then the rest (if there is any worth splitting off). */
+    private fun splitFirst(text: String): List<String> {
+        val m = Regex("^(.{12,}?[.!?])\\s+(.+)$", RegexOption.DOT_MATCHES_ALL).find(text.trim())
+            ?: return listOf(text)
+        return listOf(m.groupValues[1], m.groupValues[2])
     }
 
     fun stop() {
@@ -101,25 +128,26 @@ class Voice(private val context: Context, private val prefs: SharedPreferences) 
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "companion")
     }
 
-    private fun play(f: File) {
+    private fun play(f: File, then: () -> Unit = { finish() }) {
         try {
             val mp = MediaPlayer()
             mp.setAudioAttributes(AudioAttributes.Builder()
                 .setUsage(if (viaCall) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             mp.setDataSource(f.absolutePath)
-            mp.setOnCompletionListener { finish() }
-            mp.setOnErrorListener { _, _, _ -> finish(); true }
+            mp.setOnCompletionListener { it.release(); if (player === it) player = null; then() }
+            mp.setOnErrorListener { _, _, _ -> then(); true }
+            player?.let { try { it.release() } catch (_: Exception) {} }
             mp.prepare()
             mp.start()
             player = mp
         } catch (e: Exception) {
-            finish()
+            then()
         }
     }
 
     /** Asks ElevenLabs to read the text out; returns the MP3 file or null on any problem. */
-    private fun fetchPaid(text: String): File? = try {
+    private fun fetchPaid(text: String, part: Int = 0): File? = try {
         val conn = (URL("https://api.elevenlabs.io/v1/text-to-speech/${voiceId()}?output_format=mp3_44100_128")
             .openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -133,7 +161,7 @@ class Voice(private val context: Context, private val prefs: SharedPreferences) 
         val body = JSONObject().put("text", text).put("model_id", "eleven_flash_v2_5")
         conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         if (conn.responseCode in 200..299) {
-            val f = File(context.cacheDir, "companion_say.mp3")
+            val f = File(context.cacheDir, "companion_say_$part.mp3")
             conn.inputStream.use { inp -> f.outputStream().use { inp.copyTo(it) } }
             conn.disconnect()
             f

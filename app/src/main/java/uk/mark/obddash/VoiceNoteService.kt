@@ -296,15 +296,23 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         // Turn the phone's media volume right up while the note plays, then put it back.
         val oldVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
         try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0) } catch (_: Exception) {}
+        val who = if (sender == chat) sender else "$sender in $chat"
+        val rusty = companion
         try {
-            val who = if (sender == chat) sender else "$sender in $chat"
+            // If Rusty's screen is up, make him stop listening/talking first – while he's
+            // listening the phone is in "call mode", which would send the note to the earpiece.
+            playingNote = true
+            if (rusty != null) { rusty.noteStarting(); try { Thread.sleep(500) } catch (_: InterruptedException) {} }
+            try { audio.mode = AudioManager.MODE_NORMAL } catch (_: Exception) {}
             radioChirp()
             play(file, attrs)
             lastResult = "${timeNow()}  played ${file.name} from $who"
         } finally {
+            playingNote = false
             try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, oldVolume, 0) } catch (_: Exception) {}
             audio.abandonAudioFocusRequest(focus)
         }
+        rusty?.notePlayed(file, who)
     }
 
     private fun remember(path: String) {
@@ -458,6 +466,19 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
                 sb.append("Newest: ${newest.name}, $mins min ago\nin ${newest.parent}")
             }
             return sb.toString()
+        }
+
+        /** True while a voice note is playing, so Rusty doesn't start listening over it. */
+        @Volatile var playingNote = false
+
+        /** Rusty's screen, while it's open – told when a note starts and when it's finished. */
+        @Volatile var companion: CompanionHook? = null
+
+        interface CompanionHook {
+            /** Called on a background thread just before a note plays. */
+            fun noteStarting()
+            /** Called on a background thread after a note has played. */
+            fun notePlayed(file: File, who: String)
         }
 
         @Volatile var lastNotice = "none since the app started"

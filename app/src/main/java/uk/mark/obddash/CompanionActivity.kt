@@ -50,6 +50,7 @@ class CompanionActivity : Activity() {
     private lateinit var saidText: TextView
     private lateinit var replyText: TextView
     private lateinit var talkButton: Button
+    private lateinit var iphoneButton: Button
     private lateinit var talkBevel: BevelDrawable
 
     private val handler = Handler(Looper.getMainLooper())
@@ -91,6 +92,8 @@ class CompanionActivity : Activity() {
         hideSystemBars()
         handler.removeCallbacks(tick)
         tick.run()
+        VoiceNoteService.companion = noteHook
+        updateIphoneButton()
         if (!brain.hasKey) {
             replyText.text = "Tap the ⚙ (top right) and add your Claude key to wake me up."
         } else if (state == State.IDLE && mode != MODE_TAP) {
@@ -107,6 +110,7 @@ class CompanionActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (VoiceNoteService.companion === noteHook) VoiceNoteService.companion = null
         ears.stop()
         voice.shutdown()
         handler.removeCallbacksAndMessages(null)
@@ -116,6 +120,60 @@ class CompanionActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideSystemBars()
+    }
+
+    // ---------- Radio Bluetooth: car phone or iPhone ----------
+
+    private fun updateIphoneButton() {
+        if (!::iphoneButton.isInitialized) return
+        val given = RadioLink.givenAway(prefs)
+        iphoneButton.text = if (given) "📱 iPhone" else "📱 Car"
+        (iphoneButton.background as? BevelDrawable)?.indicator = if (given) Look.AMBER else null
+    }
+
+    private fun iphonePressed() {
+        replyText.text = if (RadioLink.givenAway(prefs)) "Taking the radio back…" else "Handing the radio to the iPhone…"
+        RadioLink.toggle(this, prefs) { msg ->
+            replyText.text = msg
+            updateIphoneButton()
+        }
+    }
+
+    // ---------- WhatsApp voice notes ----------
+
+    private val noteHook = object : VoiceNoteService.CompanionHook {
+        override fun noteStarting() {
+            handler.post {
+                when (state) {
+                    State.LISTENING -> { ears.stop(); setState(State.IDLE) }
+                    State.TALKING -> { voice.stop(); ears.releaseMic(); setState(State.IDLE) }
+                    else -> {}
+                }
+                saidText.text = "🎤 Voice note…"
+            }
+        }
+
+        override fun notePlayed(file: java.io.File, who: String) {
+            handler.post { reactToNote(file, who) }
+        }
+    }
+
+    /** Types out the note that just played and has Rusty pass comment on it. */
+    private fun reactToNote(file: java.io.File, who: String) {
+        if (!visible || !brain.hasKey || !prefs.getBoolean(KEY_NOTE_COMMENTS, true)) { afterReply(); return }
+        if (!ears.usingCloud) { afterReply(); return }   // needs ElevenLabs to hear what was said
+        if (state != State.IDLE) return
+        setState(State.THINKING)
+        saidText.text = "🎤 $who"
+        ears.transcribeFile(file) { text, _ ->
+            if (state != State.THINKING) return@transcribeFile
+            setState(State.IDLE)
+            if (text.isNullOrBlank()) { afterReply(); return@transcribeFile }
+            saidText.text = "🎤 $who: “${text.take(70)}${if (text.length > 70) "…" else ""}”"
+            think("(Not me talking: a WhatsApp voice note from $who just played out loud in the car. " +
+                "It said: \"$text\". Give one short, sarcastic, cheeky Geordie comment on it, like you " +
+                "couldn't help overhearing. Don't repeat it back word for word, and don't be nasty about the person.)")
+        }
     }
 
     // ---------- Talking ----------
@@ -144,6 +202,13 @@ class CompanionActivity : Activity() {
 
     private fun startListening(handsFree: Boolean) {
         if (!visible || state != State.IDLE) return
+        // A WhatsApp voice note is playing: wait for it, or the phone's "call mode" mic would
+        // send the note to the earpiece instead of the car speakers.
+        if (VoiceNoteService.playingNote) {
+            if (mode != MODE_TAP) handler.postDelayed({ startListening(true) }, 2000)
+            else saidText.text = "Hang on, a voice note's playing"
+            return
+        }
         if (!brain.hasKey) { settings(); return }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
@@ -331,6 +396,7 @@ class CompanionActivity : Activity() {
                 "Voice: " + if (voice.usingPaid) voice.voiceName() else "phone's own voice",
                 "Microphone: " + if (ears.wantsCarMic()) "car radio (Bluetooth, opens a call)" else "phone (boosted)",
                 "Name: ${brain.name()}",
+                "Comment on WhatsApp voice notes: " + if (prefs.getBoolean(KEY_NOTE_COMMENTS, true)) "ON" else "OFF",
                 "Forget this chat",
             )) { _, i ->
                 when (i) {
@@ -344,6 +410,11 @@ class CompanionActivity : Activity() {
                         replyText.text = if (car) "I'll listen through the car radio's mic." else "I'll listen through the phone's mic, boosted like a call."
                     }
                     5 -> textDialog("Companion's name", "Also its wake word", Brain.KEY_NAME, brain.name())
+                    6 -> {
+                        val on = !prefs.getBoolean(KEY_NOTE_COMMENTS, true)
+                        prefs.edit().putBoolean(KEY_NOTE_COMMENTS, on).apply()
+                        replyText.text = if (on) "I'll have my say on your voice notes." else "Fine, I'll keep my opinions to myself."
+                    }
                     else -> { brain.forget(); replyText.text = "Fresh start." }
                 }
             }
@@ -465,6 +536,8 @@ class CompanionActivity : Activity() {
         strip.addView(earnText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.2f))
         clockText = stripText(22f)
         strip.addView(clockText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.6f))
+        iphoneButton = smallButton("") { iphonePressed() }
+        strip.addView(iphoneButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT))
         strip.addView(smallButton("⚙") { settings() },
             LinearLayout.LayoutParams(dp(56f), LinearLayout.LayoutParams.MATCH_PARENT))
         root.addView(strip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(54f)))
@@ -550,6 +623,7 @@ class CompanionActivity : Activity() {
 
     companion object {
         const val KEY_MODE = "companionMode"
+        const val KEY_NOTE_COMMENTS = "companionNoteComments"
         const val MODE_TAP = "tap"
         const val MODE_WAKE = "wake"
         const val MODE_ALWAYS = "always"

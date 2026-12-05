@@ -319,7 +319,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                         writePcm(pcm, frame, n)
                         talkMs += 20
                         quietMs = if (loud) 0 else quietMs + 20
-                        if (quietMs >= 1100 || talkMs >= 15_000) break
+                        if (quietMs >= 700 || talkMs >= 15_000) break
                     }
                 }
                 try { rec!!.stop() } catch (_: Exception) {}
@@ -368,8 +368,25 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
         return out.toByteArray()
     }
 
+    /** Types out a WhatsApp voice note (or any audio file) – [done] runs on the main thread. */
+    fun transcribeFile(file: java.io.File, done: (String?, String?) -> Unit) {
+        if (!usingCloud) { done(null, "Needs the ElevenLabs key"); return }
+        Thread({
+            val name = file.name.lowercase(java.util.Locale.UK)
+            val mime = when {
+                name.endsWith(".opus") || name.endsWith(".ogg") -> "audio/ogg"
+                name.endsWith(".m4a") -> "audio/mp4"
+                name.endsWith(".mp3") -> "audio/mpeg"
+                name.endsWith(".aac") -> "audio/aac"
+                else -> "application/octet-stream"
+            }
+            val (text, err) = try { transcribe(file.readBytes(), file.name, mime) } catch (e: Exception) { null to "Couldn't read the voice note" }
+            main.post { done(text, err) }
+        }, "note-ears").start()
+    }
+
     /** Sends the clip to ElevenLabs and gets the words back. */
-    private fun transcribe(wav: ByteArray): Pair<String?, String?> {
+    private fun transcribe(wav: ByteArray, fileName: String = "speech.wav", mime: String = "audio/wav"): Pair<String?, String?> {
         return try {
             val boundary = "----c1dash" + System.currentTimeMillis()
             val conn = (URL("https://api.elevenlabs.io/v1/speech-to-text").openConnection() as HttpURLConnection).apply {
@@ -387,7 +404,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 field("model_id", "scribe_v1")
                 field("language_code", "en")
                 field("tag_audio_events", "false")
-                o.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n".toByteArray())
+                o.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$fileName\"\r\nContent-Type: $mime\r\n\r\n".toByteArray())
                 o.write(wav)
                 o.write("\r\n--$boundary--\r\n".toByteArray())
             }
