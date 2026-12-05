@@ -177,7 +177,7 @@ class CompanionActivity : Activity() {
             if (text.isNullOrBlank()) { afterReply(); return@transcribeFile }
             saidText.text = "🎤 $who: “${text.take(70)}${if (text.length > 70) "…" else ""}”"
             think("(Not me talking: a WhatsApp voice note from $who just played out loud in the car. " +
-                "It said: \"$text\". Give one short, sarcastic, cheeky Geordie comment on it, like you " +
+                "It said: \"$text\". Give one short, sarcastic, cheeky comment on it, like you " +
                 "couldn't help overhearing. Don't repeat it back word for word, and don't be nasty about the person.)")
         }
     }
