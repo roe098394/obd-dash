@@ -141,7 +141,7 @@ class CompanionActivity : Activity() {
 
     // ---------- WhatsApp voice notes ----------
 
-    private val noteHook = object : VoiceNoteService.CompanionHook {
+    private val noteHook: VoiceNoteService.Companion.CompanionHook = object : VoiceNoteService.Companion.CompanionHook {
         override fun noteStarting() {
             handler.post {
                 when (state) {
