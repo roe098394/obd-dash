@@ -62,7 +62,18 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
     /** True while it's listening through the car radio's Bluetooth mic. */
     val carMicActive: Boolean get() = carMicLive
 
-    fun wantsCarMic(): Boolean = prefs.getString(KEY_MIC, MIC_CAR) == MIC_CAR
+    fun wantsCarMic(): Boolean = prefs.getString(KEY_MIC, MIC_PHONE) == MIC_CAR
+
+    /** Phone mic in "call mode": the phone boosts the voice and cuts road noise, like on a call. */
+    @Volatile private var boostLive = false
+
+    private fun boostOn() {
+        try { am.mode = AudioManager.MODE_IN_COMMUNICATION; boostLive = true } catch (_: Exception) {}
+    }
+
+    private fun boostOff() {
+        if (boostLive) { boostLive = false; try { am.mode = AudioManager.MODE_NORMAL } catch (_: Exception) {} }
+    }
 
     /** What the last listen heard, e.g. "car mic, loudest 1834" – shown when it catches nothing. */
     @Volatile var lastReport = ""
@@ -84,6 +95,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
         Thread({
             val car = try { carMicOn() } catch (_: Exception) { false }
             carMicLive = car
+            if (!car) boostOn()
             if (mine != session) { releaseCarMic(); return@Thread }
             main.post {
                 if (mine != session) { releaseCarMic(); return@post }
@@ -169,6 +181,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
     /** Hands the radio's mic back (so music plays normally again). */
     private fun releaseCarMic() {
         if (carMicLive) { carMicLive = false; carMicOff() }
+        boostOff()
     }
 
     // ---------- Phone's own recogniser ----------
@@ -236,7 +249,9 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                     val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                     return AudioRecord(src, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate * 2))
                 }
-                var source = if (car) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
+                // Voice-call recording either way: on the phone mic it brings the phone's voice
+                // boost and noise cutting, which helps a lot with the phone tucked behind the dash.
+                var source = MediaRecorder.AudioSource.VOICE_COMMUNICATION
                 rec = open(source)
                 if (rec.state != AudioRecord.STATE_INITIALIZED) {
                     rec.release(); rec = null; micOpen = false
@@ -286,7 +301,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                             }
                         }
                     }
-                    val loud = level > maxOf(noise * 2.6, if (car) 180.0 else 500.0)
+                    val loud = level > maxOf(noise * 2.6, if (car) 180.0 else 250.0)
                     if (!talking) {
                         if (!loud) noise = noise * 0.97 + level * 0.03
                         preRoll.addLast(frame.copyOf(n))
@@ -309,6 +324,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 }
                 try { rec.stop() } catch (_: Exception) {}
                 rec.release(); rec = null; micOpen = false
+                if (!car) boostOff()   // done with the mic: let the radio play normally again
                 lastReport = (if (car) "car mic" else "phone mic") +
                     (if (switched && source == MediaRecorder.AudioSource.MIC) " (2nd try)" else "") +
                     ", loudest ${peak.toInt()}, background ${noise.toInt()}"
@@ -388,7 +404,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
 
     companion object {
         private const val RATE = 16000
-        const val KEY_MIC = "companionMic"
+        const val KEY_MIC = "companionMic2"
         const val MIC_CAR = "car"
         const val MIC_PHONE = "phone"
     }

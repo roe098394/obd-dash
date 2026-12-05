@@ -329,7 +329,7 @@ class CompanionActivity : Activity() {
                 "Claude key: " + if (brain.hasKey) "added ✓" else "NOT SET (tap to add)",
                 "ElevenLabs key (nice voice + hearing): " + if (voice.usingPaid) "added ✓" else "not set – using the phone's voice",
                 "Voice: " + if (voice.usingPaid) voice.voiceName() else "phone's own voice",
-                "Microphone: " + if (ears.wantsCarMic()) "car radio (Bluetooth)" else "phone",
+                "Microphone: " + if (ears.wantsCarMic()) "car radio (Bluetooth, opens a call)" else "phone (boosted)",
                 "Name: ${brain.name()}",
                 "Forget this chat",
             )) { _, i ->
@@ -341,7 +341,7 @@ class CompanionActivity : Activity() {
                     4 -> {
                         val car = !ears.wantsCarMic()
                         prefs.edit().putString(Ears.KEY_MIC, if (car) Ears.MIC_CAR else Ears.MIC_PHONE).apply()
-                        replyText.text = if (car) "I'll listen through the car radio's mic." else "I'll listen through the phone's own mic."
+                        replyText.text = if (car) "I'll listen through the car radio's mic." else "I'll listen through the phone's mic, boosted like a call."
                     }
                     5 -> textDialog("Companion's name", "Also its wake word", Brain.KEY_NAME, brain.name())
                     else -> { brain.forget(); replyText.text = "Fresh start." }
