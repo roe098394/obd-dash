@@ -298,6 +298,14 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         try { audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0) } catch (_: Exception) {}
         val who = if (sender == chat) sender else "$sender in $chat"
         val rusty = companion
+        // If Rusty's still having his say about the last note (or talking to Mark), let him
+        // finish before the next one starts, so they don't talk over each other.
+        if (rusty != null) {
+            val giveUp = System.currentTimeMillis() + 45_000
+            while (rusty.busy() && System.currentTimeMillis() < giveUp) {
+                try { Thread.sleep(300) } catch (_: InterruptedException) { break }
+            }
+        }
         try {
             // If Rusty's screen is up, make him stop listening/talking first – while he's
             // listening the phone is in "call mode", which would send the note to the earpiece.
@@ -479,6 +487,8 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             fun noteStarting()
             /** Called on a background thread after a note has played. */
             fun notePlayed(file: File, who: String)
+            /** True while Rusty is thinking about or speaking a reply – the next note waits. */
+            fun busy(): Boolean
         }
 
         @Volatile var lastNotice = "none since the app started"

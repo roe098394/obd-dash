@@ -55,7 +55,9 @@ class CompanionActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var visible = false
-    private var state = State.IDLE
+    @Volatile private var state = State.IDLE
+    /** Set as soon as a note finishes, cleared once Rusty's had his say (or decided not to). */
+    @Volatile private var commentPending = false
     private var listeningHandsFree = false
 
     private enum class State { IDLE, LISTENING, THINKING, TALKING }
@@ -154,19 +156,23 @@ class CompanionActivity : Activity() {
         }
 
         override fun notePlayed(file: java.io.File, who: String) {
+            commentPending = true
             handler.post { reactToNote(file, who) }
         }
+
+        override fun busy(): Boolean =
+            commentPending || state == State.THINKING || state == State.TALKING
     }
 
     /** Types out the note that just played and has Rusty pass comment on it. */
     private fun reactToNote(file: java.io.File, who: String) {
         if (!visible || !brain.hasKey || !prefs.getBoolean(KEY_NOTE_COMMENTS, true)) { afterReply(); return }
         if (!ears.usingCloud) { afterReply(); return }   // needs ElevenLabs to hear what was said
-        if (state != State.IDLE) return
+        if (state != State.IDLE) { commentPending = false; return }
         setState(State.THINKING)
         saidText.text = "🎤 $who"
         ears.transcribeFile(file) { text, _ ->
-            if (state != State.THINKING) return@transcribeFile
+            if (state != State.THINKING) { commentPending = false; return@transcribeFile }
             setState(State.IDLE)
             if (text.isNullOrBlank()) { afterReply(); return@transcribeFile }
             saidText.text = "🎤 $who: “${text.take(70)}${if (text.length > 70) "…" else ""}”"
@@ -307,6 +313,7 @@ class CompanionActivity : Activity() {
 
     /** After it's answered (or heard nothing), go back to listening if it's hands-free. */
     private fun afterReply() {
+        commentPending = false
         if (!visible) return
         if (mode != MODE_TAP) handler.postDelayed({ startListening(handsFree = true) }, 400)
     }
