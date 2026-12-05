@@ -176,7 +176,8 @@ class CompanionActivity : Activity() {
                         if (mode != MODE_TAP) handler.postDelayed({ startListening(true) }, 15_000)
                     }
                     text == null -> {
-                        if (!handsFree) saidText.text = "Didn't catch that"
+                        if (!handsFree) saidText.text = "Didn't catch that" +
+                            (if (ears.lastReport.isNotEmpty()) "  (${ears.lastReport})" else "")
                         afterReply()
                     }
                     else -> heard(text)

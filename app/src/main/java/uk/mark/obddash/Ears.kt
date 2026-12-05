@@ -64,6 +64,9 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
 
     fun wantsCarMic(): Boolean = prefs.getString(KEY_MIC, MIC_CAR) == MIC_CAR
 
+    /** What the last listen heard, e.g. "car mic, loudest 1834" – shown when it catches nothing. */
+    @Volatile var lastReport = ""
+
     fun canHear(): Boolean = usingCloud || SpeechRecognizer.isRecognitionAvailable(context)
 
     private fun elevenKey() = prefs.getString(Voice.KEY_ELEVEN, "")?.trim() ?: ""
@@ -76,6 +79,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
         if (busy) return
         val mine = ++session
         busy = true
+        lastReport = ""
         // Switching the radio's mic on takes a second or two, so do it off the main thread.
         Thread({
             val car = try { carMicOn() } catch (_: Exception) { false }
@@ -84,6 +88,11 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
             main.post {
                 if (mine != session) { releaseCarMic(); return@post }
                 if (usingCloud) listenCloud(mine, waitMs, l, car)
+                else if (car) {
+                    releaseCarMic()
+                    busy = false
+                    l.onDone(null, "To hear you through the car radio's mic I need the ElevenLabs key (⚙ → ElevenLabs key).")
+                }
                 else if (SpeechRecognizer.isRecognitionAvailable(context)) listenPhone(mine, l)
                 else {
                     releaseCarMic()
@@ -137,11 +146,11 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
         scoUp = false
         am.mode = AudioManager.MODE_IN_COMMUNICATION
         am.startBluetoothSco()
-        am.isBluetoothScoOn = true
         var waited = 0
-        while (!scoUp && waited < 4000) { Thread.sleep(100); waited += 100 }
+        while (!scoUp && waited < 6000) { Thread.sleep(100); waited += 100 }
         if (!scoUp) { carMicOff(); return false }
-        Thread.sleep(300)       // the first moment after it connects is often silent
+        am.isBluetoothScoOn = true   // route the mic to the radio now the link is actually up
+        Thread.sleep(500)            // the first moment after it connects is often silent
         return true
     }
 
@@ -220,10 +229,15 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 while (micOpen && waited < 1500) { Thread.sleep(50); waited += 50 }
                 if (mine != session) return@Thread
                 micOpen = true
-                val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                rec = AudioRecord(
-                    if (car) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
-                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE))
+                // Car radios' hands-free mics are 8 kHz phone-call quality; asking for more
+                // can give silence on some phones.
+                val rate = if (car) 8000 else RATE
+                fun open(src: Int): AudioRecord {
+                    val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                    return AudioRecord(src, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate * 2))
+                }
+                var source = if (car) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
+                rec = open(source)
                 if (rec.state != AudioRecord.STATE_INITIALIZED) {
                     rec.release(); rec = null; micOpen = false
                     releaseCarMic()
@@ -234,7 +248,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 rec.startRecording()
                 main.post { l.onListening() }
 
-                val frame = ShortArray(RATE / 50)          // 20 ms
+                val frame = ShortArray(rate / 50)          // 20 ms
                 val pcm = ByteArrayOutputStream()
                 val preRoll = ArrayDeque<ShortArray>()      // keep the start of the first word
                 var noise = 300.0                          // learned background level
@@ -242,6 +256,10 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 var loudFrames = 0
                 var quietMs = 0
                 var talkMs = 0
+                var peak = 0.0
+                var firstMs = 0
+                var firstSum = 0.0
+                var switched = false
                 val started = System.currentTimeMillis()
 
                 while (mine == session) {
@@ -250,7 +268,25 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                     var sum = 0L
                     for (i in 0 until n) sum += abs(frame[i].toInt())
                     val level = sum.toDouble() / n
-                    val loud = level > maxOf(noise * 2.6, 500.0)
+                    if (level > peak) peak = level
+                    // Dead silence for the first 1.5 s on the car mic: some phones only pass the
+                    // radio's mic to the plain MIC source, so try that once.
+                    if (car && !switched && !talking) {
+                        firstMs += 20; firstSum += level
+                        if (firstMs >= 1500) {
+                            switched = true
+                            if (firstSum / (firstMs / 20) < 3.0) {
+                                try { rec.stop() } catch (_: Exception) {}
+                                rec.release()
+                                source = MediaRecorder.AudioSource.MIC
+                                rec = open(source)
+                                if (rec.state != AudioRecord.STATE_INITIALIZED) break
+                                rec.startRecording()
+                                continue
+                            }
+                        }
+                    }
+                    val loud = level > maxOf(noise * 2.6, if (car) 180.0 else 500.0)
                     if (!talking) {
                         if (!loud) noise = noise * 0.97 + level * 0.03
                         preRoll.addLast(frame.copyOf(n))
@@ -273,13 +309,16 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 }
                 try { rec.stop() } catch (_: Exception) {}
                 rec.release(); rec = null; micOpen = false
+                lastReport = (if (car) "car mic" else "phone mic") +
+                    (if (switched && source == MediaRecorder.AudioSource.MIC) " (2nd try)" else "") +
+                    ", loudest ${peak.toInt()}, background ${noise.toInt()}"
                 // If he said something, keep the radio's call link open so the reply can go
                 // back down it – the companion hands it back once it's finished talking.
 
                 if (mine != session) return@Thread
                 if (!talking || talkMs < 400) { releaseCarMic(); busy = false; main.post { l.onDone(null, null) }; return@Thread }
 
-                val (text, err) = transcribe(wav(pcm.toByteArray()))
+                val (text, err) = transcribe(wav(pcm.toByteArray(), rate))
                 if (mine != session) return@Thread
                 if (text == null) releaseCarMic()
                 busy = false
@@ -303,12 +342,12 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
         }
     }
 
-    private fun wav(pcm: ByteArray): ByteArray {
+    private fun wav(pcm: ByteArray, rate: Int): ByteArray {
         val out = ByteArrayOutputStream(pcm.size + 44)
         fun i32(v: Int) { out.write(v and 0xFF); out.write((v shr 8) and 0xFF); out.write((v shr 16) and 0xFF); out.write((v shr 24) and 0xFF) }
         fun i16(v: Int) { out.write(v and 0xFF); out.write((v shr 8) and 0xFF) }
         out.write("RIFF".toByteArray()); i32(36 + pcm.size); out.write("WAVE".toByteArray())
-        out.write("fmt ".toByteArray()); i32(16); i16(1); i16(1); i32(RATE); i32(RATE * 2); i16(2); i16(16)
+        out.write("fmt ".toByteArray()); i32(16); i16(1); i16(1); i32(rate); i32(rate * 2); i16(2); i16(16)
         out.write("data".toByteArray()); i32(pcm.size); out.write(pcm)
         return out.toByteArray()
     }
