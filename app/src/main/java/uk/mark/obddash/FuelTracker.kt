@@ -70,10 +70,13 @@ class FuelTracker(private val prefs: SharedPreferences) {
         save()
     }
 
-    /** The fuel light has just come on: about 5 litres left. Re-tune the estimate from this. */
-    fun fuelLightOn() {
+    /**
+     * The fuel light has just come on: about 5 litres left. Re-tune the estimate from this –
+     * unless [learn] is false (the phone was off for some of the driving, so the count is short).
+     */
+    fun fuelLightOn(learn: Boolean = true) {
         val known = litres
-        if (lightSeen && known != null && usedSinceLight > 3) {
+        if (learn && lightSeen && known != null && usedSinceLight > 3) {
             // From the last light to now we really used (5 + added − 5) = added litres.
             val reallyUsed = addedSinceLight
             if (reallyUsed > 3) {

@@ -631,11 +631,13 @@ class MainActivity : Activity(), ObdConnection.Listener {
         val now = fuel.litres?.let { String.format(Locale.UK, "%.1f L in the tank", it) } ?: "Tank level not set"
         AlertDialog.Builder(this)
             .setTitle(String.format(Locale.UK, "Fuel — %s, averaging %.0f mpg", now, fuel.mpg))
-            .setItems(arrayOf("I've added fuel", "Fuel light just came on", "Set fuel level (litres)", "Close")) { _, which ->
+            .setItems(arrayOf("I've added fuel", "Fuel light just came on",
+                "Fuel light's on (phone missed some driving – reset only)", "Set fuel level (litres)", "Close")) { _, which ->
                 when (which) {
                     0 -> addFuelDialog()
                     1 -> { fuel.fuelLightOn(); showFuel() }
-                    2 -> setFuelLevelDialog()
+                    2 -> { fuel.fuelLightOn(learn = false); showFuel(); statusText.text = "Fuel reset to the light (about 5 L left)" }
+                    3 -> setFuelLevelDialog()
                 }
             }
             .show()
