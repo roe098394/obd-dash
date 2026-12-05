@@ -42,6 +42,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         super.onListenerConnected()
         running = true
         worker = Executors.newSingleThreadExecutor()
+        played.addAll(prefs.getStringSet(KEY_PLAYED, emptySet()) ?: emptySet())
         tts = TextToSpeech(this, this)
         startWatcher()
         try { registerReceiver(powerReceiver, IntentFilter(Intent.ACTION_POWER_CONNECTED)) } catch (_: Exception) {}
@@ -327,6 +328,8 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         lastPlayedAt = System.currentTimeMillis()
         played.add(path)
         while (played.size > 100) played.remove(played.first())
+        // Keep the list across restarts, so a note never plays twice if Huawei restarts the service.
+        prefs.edit().putStringSet(KEY_PLAYED, HashSet(played)).apply()
     }
 
     private fun newestUnplayed(after: Long): File? =
@@ -418,6 +421,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
 
     companion object {
         const val KEY_ON = "voiceOn"
+        private const val KEY_PLAYED = "voicePlayedFiles"
         const val KEY_CHATS = "voiceChats"
         const val KEY_MUTED = "voiceMuted"
         const val KEY_AUTOSTART = "autoStart"
@@ -442,6 +446,9 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
                     dir.walkTopDown().maxDepth(7)
                         .onEnter { !it.name.startsWith(".") && it.name != "WhatsApp Images" && it.name != "WhatsApp Video" }
                         .filter { f -> f.isFile && f.length() > 0 && AUDIO_EXT.any { f.name.lowercase(Locale.UK).endsWith(it) } }
+                        // Only real voice notes – not songs or audio files people send in chats
+                        // (those live in "WhatsApp Audio" and kept getting played as if they were notes).
+                        .filter { f -> f.absolutePath.contains("Voice Notes", ignoreCase = true) }
                         .toList()
                 }
         }
