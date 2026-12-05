@@ -404,6 +404,7 @@ class CompanionActivity : Activity() {
                 "Microphone: " + if (ears.wantsCarMic()) "car radio (Bluetooth, opens a call)" else "phone (boosted)",
                 "Name: ${brain.name()}",
                 "Comment on WhatsApp voice notes: " + if (prefs.getBoolean(KEY_NOTE_COMMENTS, true)) "ON" else "OFF",
+                "Swearing: " + if (prefs.getBoolean(Brain.KEY_SWEARING, true)) "ON (tap for clean mode when kids are in)" else "OFF – clean mode",
                 "Forget this chat",
             )) { _, i ->
                 when (i) {
@@ -417,6 +418,11 @@ class CompanionActivity : Activity() {
                         replyText.text = if (car) "I'll listen through the car radio's mic." else "I'll listen through the phone's mic, boosted like a call."
                     }
                     5 -> textDialog("Companion's name", "Also its wake word", Brain.KEY_NAME, brain.name())
+                    7 -> {
+                        val on = !prefs.getBoolean(Brain.KEY_SWEARING, true)
+                        prefs.edit().putBoolean(Brain.KEY_SWEARING, on).apply()
+                        replyText.text = if (on) "Gloves off, then." else "Clean mode. I'll mind me language."
+                    }
                     6 -> {
                         val on = !prefs.getBoolean(KEY_NOTE_COMMENTS, true)
                         prefs.edit().putBoolean(KEY_NOTE_COMMENTS, on).apply()
