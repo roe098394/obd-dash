@@ -1,7 +1,12 @@
 package uk.mark.obddash
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
 import android.content.Intent
 import android.content.SharedPreferences
 import android.media.AudioFormat
@@ -49,6 +54,16 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
 
     val usingCloud: Boolean get() = elevenKey().isNotEmpty()
 
+    private val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    @Volatile private var scoUp = false
+    @Volatile private var carMicLive = false
+    private var scoReceiver: BroadcastReceiver? = null
+
+    /** True while it's listening through the car radio's Bluetooth mic. */
+    val carMicActive: Boolean get() = carMicLive
+
+    fun wantsCarMic(): Boolean = prefs.getString(KEY_MIC, MIC_CAR) == MIC_CAR
+
     fun canHear(): Boolean = usingCloud || SpeechRecognizer.isRecognitionAvailable(context)
 
     private fun elevenKey() = prefs.getString(Voice.KEY_ELEVEN, "")?.trim() ?: ""
@@ -60,16 +75,88 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
     fun listen(waitMs: Long, l: Listener) {
         if (busy) return
         val mine = ++session
-        if (usingCloud) listenCloud(mine, waitMs, l)
-        else if (SpeechRecognizer.isRecognitionAvailable(context)) listenPhone(mine, l)
-        else l.onDone(null, "This phone has no speech recogniser. Add an ElevenLabs key in the companion's settings so it can hear you.")
+        busy = true
+        // Switching the radio's mic on takes a second or two, so do it off the main thread.
+        Thread({
+            val car = try { carMicOn() } catch (_: Exception) { false }
+            carMicLive = car
+            if (mine != session) { releaseCarMic(); return@Thread }
+            main.post {
+                if (mine != session) { releaseCarMic(); return@post }
+                if (usingCloud) listenCloud(mine, waitMs, l, car)
+                else if (SpeechRecognizer.isRecognitionAvailable(context)) listenPhone(mine, l)
+                else {
+                    releaseCarMic()
+                    busy = false
+                    l.onDone(null, "This phone has no speech recogniser. Add an ElevenLabs key in the companion's settings so it can hear you.")
+                }
+            }
+        }, "carmic").start()
     }
 
     fun stop() {
         session++
         recognizer?.let { try { it.cancel(); it.destroy() } catch (_: Exception) {} }
         recognizer = null
+        releaseCarMic()
         busy = false
+    }
+
+    // ---------- Car radio's Bluetooth mic ----------
+
+    private fun btMicConnected(): Boolean =
+        am.getDevices(AudioManager.GET_DEVICES_INPUTS).any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+
+    /**
+     * Opens the radio's hands-free mic (the same link it uses for phone calls).
+     * Blocks for up to 4 s, so never call it on the main thread. Returns true if it's live.
+     */
+    @Suppress("DEPRECATION")
+    private fun carMicOn(): Boolean {
+        if (!wantsCarMic()) return false
+        if (Build.VERSION.SDK_INT >= 31) {
+            val dev = am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                ?: return false
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (am.setCommunicationDevice(dev)) { Thread.sleep(600); return true }
+            am.mode = AudioManager.MODE_NORMAL
+            return false
+        }
+        if (!btMicConnected() && !am.isBluetoothScoAvailableOffCall) return false
+        if (scoReceiver == null) {
+            val r = object : BroadcastReceiver() {
+                override fun onReceive(c: Context?, i: Intent?) {
+                    val st = i?.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, -1) ?: -1
+                    scoUp = st == AudioManager.SCO_AUDIO_STATE_CONNECTED
+                }
+            }
+            context.applicationContext.registerReceiver(r, IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED))
+            scoReceiver = r
+            Thread.sleep(150)   // let the old "sticky" state arrive before we reset it
+        }
+        scoUp = false
+        am.mode = AudioManager.MODE_IN_COMMUNICATION
+        am.startBluetoothSco()
+        am.isBluetoothScoOn = true
+        var waited = 0
+        while (!scoUp && waited < 4000) { Thread.sleep(100); waited += 100 }
+        if (!scoUp) { carMicOff(); return false }
+        Thread.sleep(300)       // the first moment after it connects is often silent
+        return true
+    }
+
+    @Suppress("DEPRECATION")
+    private fun carMicOff() {
+        try {
+            if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
+            else { am.isBluetoothScoOn = false; am.stopBluetoothSco() }
+            am.mode = AudioManager.MODE_NORMAL
+        } catch (_: Exception) {}
+    }
+
+    /** Hands the radio's mic back (so music and Rusty's voice play normally again). */
+    private fun releaseCarMic() {
+        if (carMicLive) { carMicLive = false; carMicOff() }
     }
 
     // ---------- Phone's own recogniser ----------
@@ -113,13 +200,14 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
     private fun finishPhone() {
         recognizer?.let { try { it.destroy() } catch (_: Exception) {} }
         recognizer = null
+        releaseCarMic()
         busy = false
     }
 
     // ---------- Own mic + ElevenLabs ----------
 
     @SuppressLint("MissingPermission")
-    private fun listenCloud(mine: Int, waitMs: Long, l: Listener) {
+    private fun listenCloud(mine: Int, waitMs: Long, l: Listener, car: Boolean) {
         busy = true
         Thread({
             var rec: AudioRecord? = null
@@ -130,10 +218,12 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 if (mine != session) return@Thread
                 micOpen = true
                 val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                rec = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
+                rec = AudioRecord(
+                    if (car) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE))
                 if (rec.state != AudioRecord.STATE_INITIALIZED) {
                     rec.release(); rec = null; micOpen = false
+                    releaseCarMic()
                     busy = false
                     main.post { l.onDone(null, "Couldn't open the microphone – is mic permission on?") }
                     return@Thread
@@ -180,6 +270,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 }
                 try { rec.stop() } catch (_: Exception) {}
                 rec.release(); rec = null; micOpen = false
+                releaseCarMic()
 
                 if (mine != session) return@Thread
                 if (!talking || talkMs < 400) { busy = false; main.post { l.onDone(null, null) }; return@Thread }
@@ -191,6 +282,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
             } catch (e: Exception) {
                 try { rec?.release() } catch (_: Exception) {}
                 micOpen = false
+                releaseCarMic()
                 if (mine != session) return@Thread
                 busy = false
                 main.post { l.onDone(null, "Listening went wrong (${e.javaClass.simpleName})") }
@@ -252,5 +344,8 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
 
     companion object {
         private const val RATE = 16000
+        const val KEY_MIC = "companionMic"
+        const val MIC_CAR = "car"
+        const val MIC_PHONE = "phone"
     }
 }

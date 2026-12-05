@@ -158,7 +158,11 @@ class CompanionActivity : Activity() {
         val wait = if (handsFree) 60_000L else 8_000L
         ears.listen(wait, object : Ears.Listener {
             override fun onListening() {
-                if (!handsFree) saidText.text = "Listening…"
+                if (!handsFree) saidText.text = when {
+                    ears.carMicActive -> "Listening on the car mic…"
+                    ears.wantsCarMic() -> "Listening on the phone mic (car mic not connected)…"
+                    else -> "Listening…"
+                }
             }
             override fun onHeard() { saidText.text = "…" }
             override fun onDone(text: String?, error: String?) {
@@ -323,6 +327,7 @@ class CompanionActivity : Activity() {
                 "Claude key: " + if (brain.hasKey) "added ✓" else "NOT SET (tap to add)",
                 "ElevenLabs key (nice voice + hearing): " + if (voice.usingPaid) "added ✓" else "not set – using the phone's voice",
                 "Voice: " + if (voice.usingPaid) voice.voiceName() else "phone's own voice",
+                "Microphone: " + if (ears.wantsCarMic()) "car radio (Bluetooth)" else "phone",
                 "Name: ${brain.name()}",
                 "Forget this chat",
             )) { _, i ->
@@ -331,7 +336,12 @@ class CompanionActivity : Activity() {
                     1 -> keyDialog("Claude key", "From console.anthropic.com → API keys (starts sk-ant-)", Brain.KEY_CLAUDE)
                     2 -> keyDialog("ElevenLabs key", "From elevenlabs.io → Developers → API keys. Needs Text to Speech, Speech to Text and Voices (read) allowed.", Voice.KEY_ELEVEN)
                     3 -> chooseVoice()
-                    4 -> textDialog("Companion's name", "Also its wake word", Brain.KEY_NAME, brain.name())
+                    4 -> {
+                        val car = !ears.wantsCarMic()
+                        prefs.edit().putString(Ears.KEY_MIC, if (car) Ears.MIC_CAR else Ears.MIC_PHONE).apply()
+                        replyText.text = if (car) "I'll listen through the car radio's mic." else "I'll listen through the phone's own mic."
+                    }
+                    5 -> textDialog("Companion's name", "Also its wake word", Brain.KEY_NAME, brain.name())
                     else -> { brain.forget(); replyText.text = "Fresh start." }
                 }
             }
