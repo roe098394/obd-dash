@@ -1640,7 +1640,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             }
         })
         bar.addView(button("Maps") { openMaps() })
-        bar.addView(button(prefs.getString(Brain.KEY_NAME, "Pip")?.ifEmpty { "Pip" } ?: "Pip") { openCompanion() })
+        bar.addView(button(prefs.getString(Brain.KEY_NAME, "Rusty")?.ifEmpty { "Rusty" } ?: "Rusty") { openCompanion() })
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
         radioButton = button("Radio") { radioPressed() }
