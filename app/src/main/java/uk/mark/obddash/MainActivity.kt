@@ -763,6 +763,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 "Radio presets (now: " + (radio.station?.name ?: "none") + ")",
                 "Send miles to stats page: " + if (StatsUpload.hasToken(prefs)) "ON" else "OFF (tap to add key)",
                 "Dongle log (for fixing problems)",
+                "Stop other music apps on this phone: " + if (prefs.getBoolean(VoiceNoteService.KEY_BLOCK_MUSIC, true)) "ON" else "OFF",
             )) { _, i ->
                 when (i) {
                     0 -> pickDevice()
@@ -773,6 +774,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
                     5 -> checkForUpdate(quiet = false)
                     6 -> radioPresets()
                     7 -> statsSettings()
+                    9 -> {
+                        val on = !prefs.getBoolean(VoiceNoteService.KEY_BLOCK_MUSIC, true)
+                        prefs.edit().putBoolean(VoiceNoteService.KEY_BLOCK_MUSIC, on).apply()
+                        statusText.text = if (on) "Other music apps will be stopped. Last stopped: ${VoiceNoteService.lastBlockedMusic}"
+                            else "Other music apps can play again"
+                    }
                     else -> AlertDialog.Builder(this)
                         .setTitle("Dongle log")
                         .setMessage(ObdConnection.log())

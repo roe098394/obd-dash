@@ -1,6 +1,12 @@
 package uk.mark.obddash
 
 import android.app.Notification
+import android.content.ComponentName
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.widget.Toast
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -45,6 +51,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         played.addAll(prefs.getStringSet(KEY_PLAYED, emptySet()) ?: emptySet())
         tts = TextToSpeech(this, this)
         startWatcher()
+        startMusicGuard()
         try { registerReceiver(powerReceiver, IntentFilter(Intent.ACTION_POWER_CONNECTED)) } catch (_: Exception) {}
     }
 
@@ -122,6 +129,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
     }
 
     private fun shutdown() {
+        stopMusicGuard()
         try { unregisterReceiver(powerReceiver) } catch (_: Exception) {}
         main.removeCallbacksAndMessages(null)
         worker?.shutdownNow()
@@ -192,6 +200,63 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         while (seenMessages.size > 200) seenMessages.remove(seenMessages.first())
         val postedAt = System.currentTimeMillis()
         worker?.execute { handle(chat, sender, postedAt) }
+    }
+
+    // ---------- music guard ----------
+    // Something on the car phone kept starting the same song (most likely the car radio sending
+    // "play" when the audio switches back after Rusty listens, which wakes the last music app).
+    // This sees any other app's music start, pauses it straight away, and says which app it was.
+
+    private var sessions: MediaSessionManager? = null
+    private val watchedPlayers = HashMap<String, Pair<MediaController, MediaController.Callback>>()
+    private val sessionsChanged = MediaSessionManager.OnActiveSessionsChangedListener { list -> watchPlayers(list) }
+
+    private fun startMusicGuard() {
+        try {
+            val m = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            val me = ComponentName(this, VoiceNoteService::class.java)
+            m.addOnActiveSessionsChangedListener(sessionsChanged, me, main)
+            sessions = m
+            watchPlayers(m.getActiveSessions(me))
+        } catch (_: Exception) {}
+    }
+
+    private fun stopMusicGuard() {
+        try { sessions?.removeOnActiveSessionsChangedListener(sessionsChanged) } catch (_: Exception) {}
+        watchedPlayers.values.forEach { (c, cb) -> try { c.unregisterCallback(cb) } catch (_: Exception) {} }
+        watchedPlayers.clear()
+        sessions = null
+    }
+
+    private fun watchPlayers(list: List<MediaController>?) {
+        list ?: return
+        for (c in list) {
+            val pkg = c.packageName ?: continue
+            if (pkg == packageName || pkg == MIRRORING_APP) continue
+            val key = "$pkg|${c.sessionToken.hashCode()}"
+            if (watchedPlayers.containsKey(key)) continue
+            val cb = object : MediaController.Callback() {
+                override fun onPlaybackStateChanged(state: PlaybackState?) {
+                    if (state?.state == PlaybackState.STATE_PLAYING) stopOtherMusic(c)
+                }
+                override fun onSessionDestroyed() { watchedPlayers.remove(key) }
+            }
+            try { c.registerCallback(cb, main); watchedPlayers[key] = c to cb } catch (_: Exception) {}
+            if (c.playbackState?.state == PlaybackState.STATE_PLAYING) stopOtherMusic(c)
+        }
+    }
+
+    private fun stopOtherMusic(c: MediaController) {
+        if (!prefs.getBoolean(KEY_BLOCK_MUSIC, true)) return
+        try { c.transportControls.pause() } catch (_: Exception) {}
+        val app = try {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(c.packageName, 0)).toString()
+        } catch (_: Exception) { c.packageName }
+        val title = c.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: ""
+        lastBlockedMusic = "${timeNow()}  $app" + if (title.isNotEmpty()) " – $title" else ""
+        main.post {
+            try { Toast.makeText(this, "Stopped music from $app" + if (title.isNotEmpty()) ": $title" else "", Toast.LENGTH_LONG).show() } catch (_: Exception) {}
+        }
     }
 
     // ---------- folder watcher ----------
@@ -462,6 +527,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             sb.append("Listening right now: ").append(if (running) "yes" else "NO – Huawei may have stopped it").append('\n')
             sb.append("Last WhatsApp notification: ").append(lastNotice).append('\n')
             sb.append("Last voice note: ").append(lastResult).append('\n')
+            sb.append("Music stopped from other apps: ").append(lastBlockedMusic).append('\n')
             for (p in listOf("Android/media/com.whatsapp", "WhatsApp")) {
                 val d = File(root, p)
                 val kids = d.list()
@@ -498,6 +564,8 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             fun busy(): Boolean
         }
 
+        @Volatile var lastBlockedMusic = "none"
+        const val KEY_BLOCK_MUSIC = "blockOtherMusic"
         @Volatile var lastNotice = "none since the app started"
         @Volatile var lastResult = "nothing yet"
         @Volatile var running = false
