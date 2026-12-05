@@ -63,6 +63,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private lateinit var statusText: TextView
     private lateinit var voiceButton: Button
     private lateinit var hotspotButton: Button
+    private lateinit var iphoneButton: Button
     private lateinit var wifiIcon: WifiIconDrawable
     private lateinit var batteryText: TextView
     private var wifiUp = false
@@ -1427,6 +1428,24 @@ class MainActivity : Activity(), ObdConnection.Listener {
         )
     }
 
+    // ---------- Radio Bluetooth: this phone or the iPhone ----------
+
+    private fun updateIphoneButton() {
+        if (!::iphoneButton.isInitialized) return
+        val given = RadioLink.givenAway(prefs)
+        iphoneButton.text = if (given) "📱 iPhone" else "📱 Car"
+        (iphoneButton.background as? BevelDrawable)?.indicator = if (given) Look.AMBER else Look.OFF
+        iphoneButton.contentDescription = if (given) "Radio is on the iPhone – tap to take it back" else "Give the radio to the iPhone"
+    }
+
+    private fun iphonePressed() {
+        statusText.text = if (RadioLink.givenAway(prefs)) "Taking the radio back…" else "Handing the radio to the iPhone…"
+        RadioLink.toggle(this, prefs) { msg ->
+            statusText.text = msg
+            updateIphoneButton()
+        }
+    }
+
     // ---------- iPhone hotspot ----------
 
     private fun watchWifi() {
@@ -1687,6 +1706,16 @@ class MainActivity : Activity(), ObdConnection.Listener {
             android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, dp(44f), Gravity.TOP or Gravity.START
         ).apply { setMargins(dp(10f), dp(8f), 0, 0) })
         updateHotspotButton()
+
+        // Under it: hand the car radio's Bluetooth to the iPhone and back (OBD stays connected).
+        iphoneButton = button("") { iphonePressed() }
+        iphoneButton.minWidth = 0
+        iphoneButton.minimumWidth = 0
+        iphoneButton.setPadding(dp(12f), 0, dp(12f), dp(4f))
+        frame.addView(iphoneButton, android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, dp(44f), Gravity.TOP or Gravity.START
+        ).apply { setMargins(dp(10f), dp(58f), 0, 0) })
+        updateIphoneButton()
 
         setContentView(frame)
         hideSystemBars()
