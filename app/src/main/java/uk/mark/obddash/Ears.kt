@@ -154,7 +154,10 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
         } catch (_: Exception) {}
     }
 
-    /** Hands the radio's mic back (so music and Rusty's voice play normally again). */
+    /** Hands the radio's call link back once the companion has finished answering. */
+    fun releaseMic() = releaseCarMic()
+
+    /** Hands the radio's mic back (so music plays normally again). */
     private fun releaseCarMic() {
         if (carMicLive) { carMicLive = false; carMicOff() }
     }
@@ -182,8 +185,8 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
             }
             override fun onResults(results: Bundle?) {
                 if (mine != session) return
-                finishPhone()
                 val words = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                finishPhone(release = words.isNullOrBlank())
                 l.onDone(words?.trim()?.ifEmpty { null }, null)
             }
         })
@@ -197,10 +200,10 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
         }
     }
 
-    private fun finishPhone() {
+    private fun finishPhone(release: Boolean = true) {
         recognizer?.let { try { it.destroy() } catch (_: Exception) {} }
         recognizer = null
-        releaseCarMic()
+        if (release) releaseCarMic()
         busy = false
     }
 
@@ -270,13 +273,15 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 }
                 try { rec.stop() } catch (_: Exception) {}
                 rec.release(); rec = null; micOpen = false
-                releaseCarMic()
+                // If he said something, keep the radio's call link open so the reply can go
+                // back down it – the companion hands it back once it's finished talking.
 
                 if (mine != session) return@Thread
-                if (!talking || talkMs < 400) { busy = false; main.post { l.onDone(null, null) }; return@Thread }
+                if (!talking || talkMs < 400) { releaseCarMic(); busy = false; main.post { l.onDone(null, null) }; return@Thread }
 
                 val (text, err) = transcribe(wav(pcm.toByteArray()))
                 if (mine != session) return@Thread
+                if (text == null) releaseCarMic()
                 busy = false
                 main.post { if (mine == session) l.onDone(text, err) }
             } catch (e: Exception) {

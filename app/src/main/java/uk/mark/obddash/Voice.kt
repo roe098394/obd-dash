@@ -3,6 +3,8 @@ package uk.mark.obddash
 import android.content.Context
 import android.content.SharedPreferences
 import android.media.AudioAttributes
+import android.media.AudioManager
+import android.os.Bundle
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
@@ -48,9 +50,17 @@ class Voice(private val context: Context, private val prefs: SharedPreferences) 
     fun voiceName(): String = prefs.getString(KEY_VOICE_NAME, DEFAULT_VOICE_NAME) ?: DEFAULT_VOICE_NAME
     val usingPaid: Boolean get() = elevenKey().isNotEmpty()
 
-    /** Says [text]; [done] runs once it's finished (or failed), on the main thread. */
-    fun say(text: String, done: () -> Unit) {
+    /** True while speaking down the radio's call link instead of as media. */
+    private var viaCall = false
+
+    /**
+     * Says [text]; [done] runs once it's finished (or failed), on the main thread.
+     * [throughCall]: the radio's hands-free call link is open (it was listening on the car mic),
+     * so speak down that – the radio mutes media while it's in call mode.
+     */
+    fun say(text: String, throughCall: Boolean = false, done: () -> Unit) {
         stop()
+        viaCall = throughCall
         pendingDone = done
         val gen = ++generation
         if (text.isBlank()) { finish(); return }
@@ -86,14 +96,16 @@ class Voice(private val context: Context, private val prefs: SharedPreferences) 
 
     private fun phoneSay(text: String) {
         if (!ttsReady) { finish(); return }
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "companion")
+        val params = Bundle()
+        if (viaCall) params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_VOICE_CALL)
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "companion")
     }
 
     private fun play(f: File) {
         try {
             val mp = MediaPlayer()
             mp.setAudioAttributes(AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setUsage(if (viaCall) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             mp.setDataSource(f.absolutePath)
             mp.setOnCompletionListener { finish() }

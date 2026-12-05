@@ -122,7 +122,7 @@ class CompanionActivity : Activity() {
 
     private fun talkPressed() {
         when (state) {
-            State.TALKING -> { voice.stop(); setState(State.IDLE); afterReply() }
+            State.TALKING -> { voice.stop(); ears.releaseMic(); setState(State.IDLE); afterReply() }
             State.LISTENING -> {
                 ears.stop()
                 setState(State.IDLE)
@@ -191,7 +191,7 @@ class CompanionActivity : Activity() {
         if (mode == MODE_WAKE && state == State.IDLE && !wakeJustPressed()) {
             val name = brain.name()
             val idx = said.indexOf(name, ignoreCase = true)
-            if (idx < 0) { afterReply(); return }          // not for us
+            if (idx < 0) { ears.releaseMic(); afterReply(); return }          // not for us
             said = said.substring(idx + name.length).trimStart(',', '.', '!', '?', ' ')
             if (said.isEmpty()) {
                 // Just the name: answer, then listen for the actual question.
@@ -232,7 +232,8 @@ class CompanionActivity : Activity() {
 
     private fun speak(text: String, then: () -> Unit) {
         setState(State.TALKING)
-        voice.say(text) {
+        voice.say(text, throughCall = ears.carMicActive) {
+            ears.releaseMic()
             setState(State.IDLE)
             then()
         }
