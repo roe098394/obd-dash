@@ -77,11 +77,10 @@ object CarState {
     }
 }
 
-/** Today's delivery earnings against the daily target, reset each day. */
+/** Today's delivery earnings, reset each day. */
 object Earnings {
     private const val KEY_DATE = "earnDate"
     private const val KEY_TODAY = "earnToday"
-    const val KEY_TARGET = "earnTarget"
 
     private fun today() = SimpleDateFormat("yyyy-MM-dd", Locale.UK).format(Date())
 
@@ -89,8 +88,6 @@ object Earnings {
         if (prefs.getString(KEY_DATE, "") != today()) return 0.0
         return prefs.getFloat(KEY_TODAY, 0f).toDouble()
     }
-
-    fun target(prefs: SharedPreferences): Double = prefs.getFloat(KEY_TARGET, 121f).toDouble()
 
     fun add(prefs: SharedPreferences, pounds: Double) = set(prefs, today(prefs) + pounds)
 

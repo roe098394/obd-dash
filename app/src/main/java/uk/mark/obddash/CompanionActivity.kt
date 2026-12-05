@@ -29,7 +29,7 @@ import java.util.Locale
 
 /**
  * The car AI companion screen: big animated eyes, a strip with fuel miles left and today's
- * earnings against the target, and a big Talk button. Claude is the brain.
+ * today's earnings, and a big Talk button. Claude is the brain.
  *
  * How it wakes up is a setting:
  *  - Tap to talk: press the button, say your bit.
@@ -282,9 +282,7 @@ class CompanionActivity : Activity() {
             else -> "⛽ -- mi"
         }
         val earned = Earnings.today(prefs)
-        val target = Earnings.target(prefs)
-        earnText.text = String.format(Locale.UK, "£%.2f / £%.0f", earned, target)
-        earnText.setTextColor(if (earned >= target) Look.GREEN else Color.WHITE)
+        earnText.text = String.format(Locale.UK, "£%.2f today", earned)
         val w = CarState.warnLevel
         eyes.warn = w
         fuelText.setTextColor(when {
@@ -300,7 +298,7 @@ class CompanionActivity : Activity() {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
         }
         AlertDialog.Builder(this)
-            .setTitle(String.format(Locale.UK, "Today: £%.2f of £%.0f", Earnings.today(prefs), Earnings.target(prefs)))
+            .setTitle(String.format(Locale.UK, "Today: £%.2f", Earnings.today(prefs)))
             .setView(wrap(box))
             .setPositiveButton("Add") { _, _ ->
                 box.text.toString().toDoubleOrNull()?.let { Earnings.add(prefs, it) }
@@ -326,7 +324,6 @@ class CompanionActivity : Activity() {
                 "ElevenLabs key (nice voice + hearing): " + if (voice.usingPaid) "added ✓" else "not set – using the phone's voice",
                 "Voice: " + if (voice.usingPaid) voice.voiceName() else "phone's own voice",
                 "Name: ${brain.name()}",
-                String.format(Locale.UK, "Daily target: £%.0f", Earnings.target(prefs)),
                 "Forget this chat",
             )) { _, i ->
                 when (i) {
@@ -335,7 +332,6 @@ class CompanionActivity : Activity() {
                     2 -> keyDialog("ElevenLabs key", "From elevenlabs.io → Developers → API keys. Needs Text to Speech, Speech to Text and Voices (read) allowed.", Voice.KEY_ELEVEN)
                     3 -> chooseVoice()
                     4 -> textDialog("Companion's name", "Also its wake word", Brain.KEY_NAME, brain.name())
-                    5 -> targetDialog()
                     else -> { brain.forget(); replyText.text = "Fresh start." }
                 }
             }
@@ -386,22 +382,6 @@ class CompanionActivity : Activity() {
             .setPositiveButton("Save") { _, _ ->
                 val v = box.text.toString().trim()
                 if (v.isNotEmpty()) prefs.edit().putString(key, v).apply()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun targetDialog() {
-        val box = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-            setText(String.format(Locale.UK, "%.0f", Earnings.target(prefs)))
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Daily earnings target (£)")
-            .setView(wrap(box))
-            .setPositiveButton("Save") { _, _ ->
-                box.text.toString().toFloatOrNull()?.let { prefs.edit().putFloat(Earnings.KEY_TARGET, it).apply() }
-                showStrip()
             }
             .setNegativeButton("Cancel", null)
             .show()
