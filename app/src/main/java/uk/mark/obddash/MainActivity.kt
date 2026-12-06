@@ -766,6 +766,24 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     // ---------- Setup ----------
 
+    /**
+     * The car phone has no Play Store, so this opens Claude if it's there, otherwise opens the
+     * Claude by Anthropic download page in the browser. Download the newest APK there, tap it,
+     * and allow installs from the browser when Android asks.
+     */
+    private fun getClaudeApp() {
+        packageManager.getLaunchIntentForPackage(CLAUDE_PKG)?.let {
+            startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return
+        }
+        statusText.text = "Opening the Claude download page – pick the newest version, then tap the APK to install"
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(CLAUDE_DOWNLOAD))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            statusText.text = "No browser found to open the Claude download page"
+        }
+    }
+
     private fun setupMenu() {
         val auto = prefs.getBoolean(VoiceNoteService.KEY_AUTOSTART, true) && autoStartReady()
         AlertDialog.Builder(this)
@@ -781,6 +799,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 "Send miles to stats page: " + if (StatsUpload.hasToken(prefs)) "ON" else "OFF (tap to add key)",
                 "Dongle log (for fixing problems)",
                 "Stop other music apps on this phone: " + if (prefs.getBoolean(VoiceNoteService.KEY_BLOCK_MUSIC, true)) "ON" else "OFF",
+                if (packageManager.getLaunchIntentForPackage(CLAUDE_PKG) != null) "Open Claude app" else "Get Claude app (download)",
             )) { _, i ->
                 when (i) {
                     0 -> pickDevice()
@@ -797,6 +816,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                         statusText.text = if (on) "Other music apps will be stopped. Last stopped: ${VoiceNoteService.lastBlockedMusic}"
                             else "Other music apps can play again"
                     }
+                    10 -> getClaudeApp()
                     else -> AlertDialog.Builder(this)
                         .setTitle("Dongle log")
                         .setMessage(ObdConnection.log())
@@ -1839,6 +1859,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     companion object {
         const val KM_TO_MI = 0.621371
+        const val CLAUDE_PKG = "com.anthropic.claude"
+        const val CLAUDE_DOWNLOAD = "https://www.apkmirror.com/apk/anthropic-pbc/claude-by-anthropic/"
         /** Miles after the fuel light before the dash tells you to get fuel. Change this to move the warning. */
         const val FUEL_LIGHT_WARN_MILES = 25.0
         val BG = 0xFF0E1116.toInt()

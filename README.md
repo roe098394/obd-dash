@@ -14,6 +14,7 @@ Android dashboard for the 2007 Citroën C1, built for the Huawei P30 Pro mirrore
 - **Rusty**, the car AI companion, lives on the dash where the rev dial was: an animated mechanic (idle with his doughnut, hand to his ear when listening, chatting when he answers, glowing amber/red on car warnings, dimmed at night). Tap him to talk, long-press for his settings (wake mode, Claude and ElevenLabs keys, voice, mic, name, voice-note comments, swearing). Claude is the brain and gets the live car data with every question.
 - **📱 Car / 📱 iPhone** button (top-left, under the Wi-Fi button): hands the car radio's Bluetooth to the iPhone and back. The OBD dongle stays connected.
 - Phone battery percentage next to the clock (⚡ when charging).
+- **Get Claude app** (Setup): the car phone has no Play Store, so this opens the Claude by Anthropic download page in the browser; tap the downloaded APK to install. Once installed it says **Open Claude app** instead.
 - Landscape, full screen, keeps the screen awake, reconnects on its own.
 
 Every push to `main` builds an APK through GitHub Actions and publishes it as a release.
