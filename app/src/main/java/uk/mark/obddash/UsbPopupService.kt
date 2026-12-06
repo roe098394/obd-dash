@@ -172,6 +172,12 @@ class UsbPopupService : AccessibilityService() {
             instance?.closeWifiScreen()
         }
 
+        /** Switch the screen off (like a press of the power button). Needs Android 9+ and this service on. */
+        fun lockScreen(): Boolean {
+            if (android.os.Build.VERSION.SDK_INT < 28) return false
+            return try { instance?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) == true } catch (_: Exception) { false }
+        }
+
         fun isOn(ctx: Context): Boolean {
             val me = ComponentName(ctx, UsbPopupService::class.java).flattenToString()
             val on = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false

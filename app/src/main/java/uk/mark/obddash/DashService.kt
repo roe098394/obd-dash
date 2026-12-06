@@ -104,8 +104,20 @@ class DashService : Service() {
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             setAwake(intent.action == Intent.ACTION_POWER_CONNECTED)
-            if (intent.action == Intent.ACTION_POWER_CONNECTED) startUnlockWatch()
+            if (intent.action == Intent.ACTION_POWER_CONNECTED) {
+                handler.removeCallbacks(screenOffTick)
+                startUnlockWatch()
+            } else {
+                // Car off: switch the phone's screen off shortly after, to save the battery.
+                // The wait rides out the power dropping while the engine cranks.
+                handler.removeCallbacks(screenOffTick)
+                handler.postDelayed(screenOffTick, SCREEN_OFF_DELAY_MS)
+            }
         }
+    }
+
+    private val screenOffTick = Runnable {
+        if (!isCharging()) UsbPopupService.lockScreen()
     }
 
     private fun isCharging(): Boolean {
@@ -170,6 +182,8 @@ class DashService : Service() {
         private const val CHANNEL = "dash_running"
         private const val NOTE_ID = 7
         private const val EXTRA_TEXT = "text"
+        /** How long after the charger goes before the screen is switched off. */
+        private const val SCREEN_OFF_DELAY_MS = 20_000L
         @Volatile var running = false
             private set
 
