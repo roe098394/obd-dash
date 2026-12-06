@@ -285,6 +285,8 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 var loudFrames = 0
                 var quietMs = 0
                 var talkMs = 0
+                var voiceMs = 0          // time actually loud (his voice), not counting pauses
+                var lastLoudEnd = 0      // bytes of audio up to the last loud bit
                 var peak = 0.0
                 var firstMs = 0
                 var firstSum = 0.0
@@ -329,8 +331,9 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                     }
                     // Once he's talking, a lower bar counts as still talking, so the quiet ends
                     // of words and short "um" pauses don't get mistaken for him finishing.
-                    val bar = if (talking) maxOf(noise * 1.8, if (car) 140.0 else 180.0)
-                              else maxOf(noise * 2.6, if (car) 180.0 else 250.0)
+                    // Same bar the whole time (as when he heard best): a lower "still talking" bar
+                    // let engine and road noise keep the recording going after he'd stopped.
+                    val bar = maxOf(noise * 2.6, if (car) 180.0 else 250.0)
                     val loud = level > bar
                     if (!talking) {
                         if (!loud) noise = noise * 0.97 + level * 0.03
@@ -342,6 +345,8 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                             main.post { l.onHeard() }
                             preRoll.forEach { writePcm(pcm, it, it.size) }
                             preRoll.clear()
+                            voiceMs = 120
+                            lastLoudEnd = pcm.size()
                         } else if (System.currentTimeMillis() - started > waitMs) {
                             break
                         }
@@ -349,6 +354,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                         writePcm(pcm, frame, n)
                         talkMs += 20
                         quietMs = if (loud) 0 else quietMs + 20
+                        if (loud) { voiceMs += 20; lastLoudEnd = pcm.size() }
                         if (quietMs >= END_PAUSE_MS || talkMs >= 20_000) break
                     }
                 }
@@ -362,9 +368,13 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 // back down it – the companion hands it back once it's finished talking.
 
                 if (mine != session) return@Thread
-                if (!talking || talkMs < 400) { releaseCarMic(); busy = false; main.post { l.onDone(null, null) }; return@Thread }
+                // Under half a second of actual voice is a bump, a click or the indicator: ignore it.
+                if (!talking || voiceMs < 500) { releaseCarMic(); busy = false; main.post { l.onDone(null, null) }; return@Thread }
 
-                val (text, err) = transcribe(wav(pcm.toByteArray(), rate))
+                // Only send his words: cut the quiet/road-noise tail after he stopped (keep 0.25 s).
+                val all = pcm.toByteArray()
+                val keep = minOf(all.size, lastLoudEnd + rate / 4 * 2)
+                val (text, err) = transcribe(wav(all.copyOf(keep), rate))
                 if (mine != session) return@Thread
                 if (text == null) releaseCarMic()
                 busy = false
@@ -417,8 +427,20 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
     }
 
     /** Sends the clip off to be typed out – Whisper if there's an OpenAI key, else ElevenLabs. */
-    private fun transcribe(wav: ByteArray, fileName: String = "speech.wav", mime: String = "audio/wav"): Pair<String?, String?> =
-        if (usingWhisper) whisper(wav, fileName, mime) else eleven(wav, fileName, mime)
+    private fun transcribe(wav: ByteArray, fileName: String = "speech.wav", mime: String = "audio/wav"): Pair<String?, String?> {
+        val (text, err) = if (usingWhisper) whisper(wav, fileName, mime) else eleven(wav, fileName, mime)
+        return (if (text != null && isJunk(text)) null else text) to err
+    }
+
+    /** What speech-to-text makes up out of engine noise or silence: treat as nothing heard. */
+    private fun isJunk(text: String): Boolean {
+        val t = text.lowercase(java.util.Locale.UK).replace(Regex("[^a-z' ]"), " ").trim().replace(Regex("\\s+"), " ")
+        if (t.isEmpty()) return true
+        if (t in setOf("you", "thank you", "thanks", "thanks for watching", "thank you for watching", "bye", "bye bye",
+                "um", "uh", "hmm", "mm", "ah", "oh", "music", "applause", "laughter", "silence", "the", "so", "okay", "ok")) return true
+        if (text.trim().let { it.startsWith("(") && it.endsWith(")") || it.startsWith("[") && it.endsWith("]") }) return true
+        return false
+    }
 
     /** OpenAI Whisper. The prompt gives it the names and words he uses so it spells them right. */
     private fun whisper(audio: ByteArray, fileName: String, mime: String): Pair<String?, String?> {
@@ -513,7 +535,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
         const val ENGINE_ELEVEN = "eleven"
         const val ENGINE_WHISPER = "whisper"
         /** How long a pause means he's finished talking. */
-        private const val END_PAUSE_MS = 1200
+        private const val END_PAUSE_MS = 900
         const val MIC_CAR = "car"
         const val MIC_PHONE = "phone"
     }
