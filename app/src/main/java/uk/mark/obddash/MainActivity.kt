@@ -68,6 +68,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private lateinit var iphoneButton: Button
     private lateinit var wifiIcon: WifiIconDrawable
     private lateinit var batteryText: TextView
+    private lateinit var limitText: TextView
     private var wifiUp = false
     private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private val uiHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -215,13 +216,16 @@ class MainActivity : Activity(), ObdConnection.Listener {
         else registerReceiver(installReceiver, filter)
         checkForUpdate(quiet = true)
 
-        if (Build.VERSION.SDK_INT >= 31 &&
+        val needBt = Build.VERSION.SDK_INT >= 31 &&
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
-        } else {
-            startObd()
+        val ask = ArrayList<String>()
+        if (needBt) ask.add(Manifest.permission.BLUETOOTH_CONNECT)
+        if (!Places.hasPermission(this)) {
+            ask.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            ask.add(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
+        if (ask.isNotEmpty()) requestPermissions(ask.toTypedArray(), 1)
+        if (!needBt) startObd()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -235,8 +239,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) voiceSettings()
             return
         }
-        if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) startObd()
-        else statusText.text = "Bluetooth permission is needed to talk to the dongle"
+        if (Manifest.permission.BLUETOOTH_CONNECT in permissions) {
+            if (Build.VERSION.SDK_INT < 31 ||
+                checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) startObd()
+            else statusText.text = "Bluetooth permission is needed to talk to the dongle"
+        }
+        checkPlaces()
     }
 
     override fun onResume() {
@@ -270,6 +278,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         radio.stop()
         clockHandler.removeCallbacks(clockTick)
         obd?.stop()
+        Places.stop()
         DashService.stop(this)
         saveToday()
         try { unregisterReceiver(installReceiver) } catch (_: Exception) {}
@@ -357,6 +366,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     override fun onReading(r: ObdConnection.Reading) {
         CarState.rpm = r.rpm
         CarState.speedKmh = r.speedKmh
+        showLimit()
         CarState.coolantC = r.coolantC
         CarState.intakeC = r.intakeC
         CarState.loadPct = r.loadPct
@@ -645,6 +655,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         CarState.litres = l
         CarState.milesLeft = m
         CarState.milesSinceLight = since
+        if (since != null) fuelLightCame()
         CarState.mpg = fuel.mpg
         CarState.pricePence = fuel.lastPricePence
     }
@@ -809,6 +820,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 if (packageManager.getLaunchIntentForPackage(CLAUDE_PKG) != null) "Open Claude app" else "Get Claude app (download)",
                 "Dim phone screen everywhere while charging: " +
                     if (!Power.canDimAll(this)) "OFF (tap to allow)" else if (Power.dimAllOn(this)) "ON" else "OFF",
+                "Speed cameras & Rusty road comments: " + (if (roadAlertsOn()) "ON" else "OFF") +
+                    (if (!Places.hasPermission(this)) " (location not allowed)" else ""),
+                "Cheapest fuel (Fuel Finder): " + if (FuelPrices.hasKey(prefs)) FuelPrices.status else "tap to set up",
             )) { _, i ->
                 when (i) {
                     0 -> pickDevice()
@@ -826,6 +840,16 @@ class MainActivity : Activity(), ObdConnection.Listener {
                             else "Other music apps can play again"
                     }
                     10 -> getClaudeApp()
+                    12 -> {
+                        if (!Places.hasPermission(this)) {
+                            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 1)
+                        } else {
+                            val on = !roadAlertsOn()
+                            prefs.edit().putBoolean(KEY_ROAD_ALERTS, on).apply()
+                            statusText.text = if (on) "Rusty will warn about cameras and comment on the road" else "Camera warnings and road comments off (limit sign still shows)"
+                        }
+                    }
+                    13 -> fuelFinderSettings()
                     11 -> if (!Power.canDimAll(this)) {
                         prefs.edit().putBoolean(Power.KEY_DIM_ALL, true).apply()
                         statusText.text = "Turn on \"Allow modifying system settings\" for C1 Dash, then come back"
@@ -1506,6 +1530,149 @@ class MainActivity : Activity(), ObdConnection.Listener {
         if (!::batteryText.isInitialized) return
         registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { showBattery(it) }
         checkSaver()
+        checkPlaces()
+    }
+
+    // ---------- Where we are: GPS, speed limit, cameras, lights, traffic ----------
+
+    private fun roadAlertsOn() = prefs.getBoolean(KEY_ROAD_ALERTS, true)
+
+    /** GPS only while the car's on (phone charging); also keeps today's fuel prices fresh. */
+    private fun checkPlaces() {
+        if (Power.charging(this)) {
+            if (!Places.running) Places.start(this, placesListener)
+            val la = Places.lat; val lo = Places.lon
+            if (la != null && lo != null) FuelPrices.refreshIfDue(this, prefs, la, lo)
+        } else if (Places.running) {
+            Places.stop()
+            showLimit()
+        }
+    }
+
+    private var lastRoadQuip = 0L
+    private var stopQuip: Runnable? = null
+
+    private fun roadQuip(situation: String) {
+        if (!roadAlertsOn() || !::rusty.isInitialized) return
+        val now = System.currentTimeMillis()
+        if (now - lastRoadQuip < 5 * 60_000) return
+        lastRoadQuip = now
+        rusty.quip(situation)
+    }
+
+    private fun whereWords(): String = Places.road?.let { " on $it" } ?: ""
+
+    private val placesListener = object : Places.Listener {
+        override fun onLimit(mph: Int?) = showLimit()
+
+        override fun onCamera(yards: Int, limitMph: Int?) {
+            val lim = limitMph?.let { " – $it mph" } ?: ""
+            statusText.text = "\uD83D\uDCF7 Speed camera in $yards yards$lim"
+            if (roadAlertsOn() && ::rusty.isInitialized) {
+                rusty.announce("Camera in $yards yards" + (limitMph?.let { ", it's a $it" } ?: "") + ".", urgent = true)
+            }
+        }
+
+        override fun onStopChanged(stop: Places.Stop, seconds: Int) {
+            stopQuip?.let { uiHandler.removeCallbacks(it) }
+            stopQuip = null
+            val (wait, words) = when (stop) {
+                Places.Stop.LEVEL_CROSSING -> 25_000L to "We're sat waiting at a railway level crossing${whereWords()} for a train to go through."
+                Places.Stop.LIGHTS -> 70_000L to "We've been stuck at the same red traffic light${whereWords()} for over a minute."
+                Places.Stop.TRAFFIC -> 0L to "We're crawling along in stop-start traffic${whereWords()}."
+                else -> return
+            }
+            val r = Runnable { if (Places.stop == stop) roadQuip(words) }
+            stopQuip = r
+            uiHandler.postDelayed(r, wait)
+        }
+
+        override fun onOverLimit(mph: Int, limit: Int) {
+            roadQuip("He's been doing $mph mph in a $limit limit${whereWords()} for a bit. Tell him to ease off.")
+        }
+    }
+
+    /** The round speed-limit sign next to the clock; amber when you're over it. */
+    private fun showLimit() {
+        if (!::limitText.isInitialized) return
+        val lim = Places.limitMph
+        if (lim == null || !Places.running) { limitText.visibility = View.GONE; return }
+        val mph = CarState.speedKmh?.let { (it * KM_TO_MI).toInt() } ?: 0
+        val over = mph >= lim + 3
+        limitText.visibility = View.VISIBLE
+        limitText.text = lim.toString()
+        limitText.background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(if (over) Look.AMBER else Color.WHITE)
+            setStroke(dp(4f), Color.rgb(220, 30, 30))
+        }
+    }
+
+    /** Fuel light just came on: Rusty points you at the cheapest petrol nearby (once a day). */
+    private fun fuelLightCame() {
+        val day = SimpleDateFormat("yyyy-MM-dd", Locale.UK).format(Date())
+        if (prefs.getString("fuelLightToldDay", "") == day) return
+        val la = Places.lat ?: return
+        val lo = Places.lon ?: return
+        val cheap = FuelPrices.cheapest(la, lo)
+        if (cheap.isEmpty()) return
+        prefs.edit().putString("fuelLightToldDay", day).apply()
+        val (s, p, mi) = cheap.first()
+        statusText.text = String.format(Locale.UK, "\u26FD Cheapest: %s %.1fp, %.1f miles", s.name, p, mi)
+        if (::rusty.isInitialized && rusty.isFree()) {
+            rusty.quip("The fuel light's just come on. Point him at the cheapest petrol nearby from the data, with how far it is.")
+        }
+    }
+
+    /** Tap the limit sign: what Places knows right now. */
+    private fun roadMenu() {
+        val msg = buildString {
+            append(listOfNotNull(Places.road, Places.town).joinToString(", ").ifEmpty { "Street not known yet" })
+            Places.limitMph?.let { append("\nSpeed limit: $it mph") }
+            Places.cameraAheadYards?.let { append("\nCamera ahead: $it yards") }
+            append("\nRight now: " + when (Places.stop) {
+                Places.Stop.MOVING -> "moving"
+                Places.Stop.STOPPED -> "stopped"
+                Places.Stop.LIGHTS -> "at traffic lights"
+                Places.Stop.LEVEL_CROSSING -> "at a level crossing"
+                Places.Stop.TRAFFIC -> "in slow traffic"
+            })
+            val la = Places.lat; val lo = Places.lon
+            if (la != null && lo != null) {
+                val c = FuelPrices.cheapest(la, lo)
+                if (c.isNotEmpty()) {
+                    append("\n\nCheapest petrol nearby:")
+                    c.forEach { (s, p, mi) -> append(String.format(Locale.UK, "\n%s %s – %.1fp (%.1f mi)", s.name, s.postcode, p, mi)) }
+                }
+            }
+        }
+        AlertDialog.Builder(this).setTitle("Where we are").setMessage(msg).setPositiveButton("OK", null).show()
+    }
+
+    private fun fuelFinderSettings() {
+        val id = EditText(this).apply { hint = "Client ID"; setSingleLine(); setText(prefs.getString(FuelPrices.KEY_ID, "")) }
+        val secret = EditText(this).apply { hint = "Client secret"; setSingleLine(); setText(prefs.getString(FuelPrices.KEY_SECRET, "")) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20f), dp(8f), dp(20f), 0)
+            addView(id); addView(secret)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Cheapest fuel (Fuel Finder)")
+            .setMessage("Free from the government: sign up at developer.fuel-finder.service.gov.uk, " +
+                "then paste the client ID and secret here. Kept on this phone only.\n\nNow: ${FuelPrices.status}")
+            .setView(box)
+            .setPositiveButton("Save & update") { _, _ ->
+                prefs.edit().putString(FuelPrices.KEY_ID, id.text.toString().trim())
+                    .putString(FuelPrices.KEY_SECRET, secret.text.toString().trim()).apply()
+                val la = Places.lat; val lo = Places.lon
+                if (la != null && lo != null) {
+                    FuelPrices.refreshIfDue(this, prefs, la, lo, force = true)
+                    statusText.text = "Fetching fuel prices…"
+                } else statusText.text = "Saved – prices load once the GPS has a fix (car on)"
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // ---------- Battery saver ----------
@@ -1747,6 +1914,17 @@ class MainActivity : Activity(), ObdConnection.Listener {
             setPadding(dp(6f), 0, dp(10f), 0)
         }
         bar.addView(clockText)
+        limitText = TextView(this).apply {
+            gravity = Gravity.CENTER
+            setTextColor(Color.BLACK)
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            includeFontPadding = false
+            visibility = View.GONE
+            setOnClickListener { roadMenu() }
+        }
+        bar.addView(limitText, LinearLayout.LayoutParams(dp(42f), dp(42f)).apply { rightMargin = dp(12f) })
+        showLimit()
         batteryText = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 20f
@@ -1917,6 +2095,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     companion object {
         const val KM_TO_MI = 0.621371
+        const val KEY_ROAD_ALERTS = "roadAlerts"
         const val CLAUDE_PKG = "com.anthropic.claude"
         const val CLAUDE_DOWNLOAD = "https://apkcombo.com/claude-by-anthropic/com.anthropic.claude/download/apk"
         /** Miles after the fuel light before the dash tells you to get fuel. Change this to move the warning. */

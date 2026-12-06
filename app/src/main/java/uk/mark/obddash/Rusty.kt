@@ -164,6 +164,33 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
         }
     }
 
+    // ---------- Road alerts (from Places) ----------
+
+    /**
+     * Says a set line straight away – speed cameras and the like. [urgent] lines cut in even if
+     * he's mid-chat; others are skipped when he's busy.
+     */
+    fun announce(text: String, urgent: Boolean = false) {
+        if (!visible) return
+        when (state) {
+            State.IDLE -> {}
+            State.LISTENING -> if (urgent) { ears.stop(); ears.releaseMic() } else return
+            State.TALKING -> if (urgent) { voice.stop(); ears.releaseMic() } else return
+            State.THINKING -> if (!urgent) return
+        }
+        speak(text) { afterReply() }
+    }
+
+    /** Free to say something unprompted (on screen and not mid-chat). */
+    fun isFree() = visible && state == State.IDLE && !commentPending
+
+    /** Has Claude pass one cheeky comment on what's happening on the road, if he's free. */
+    fun quip(situation: String) {
+        if (!visible || !brain.hasKey || state != State.IDLE || commentPending) return
+        think("(Not me talking: $situation Give one short, cheeky comment about it, like a " +
+            "passenger would. Don't ask me anything.)")
+    }
+
     // ---------- Talking ----------
 
     fun talkPressed() {
