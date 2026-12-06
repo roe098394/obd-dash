@@ -1605,7 +1605,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = CarbonDrawable(resources.displayMetrics.density)
+            // Mark's Gemini-drawn garage wall, to go with Rusty's dial (carbon fibre if it won't load).
+            background = try {
+                CoverDrawable(android.graphics.BitmapFactory.decodeResource(resources, R.drawable.dash_bg))
+            } catch (_: Throwable) { CarbonDrawable(resources.displayMetrics.density) }
             setPadding(dp(8f), dp(6f), dp(8f), dp(6f))
         }
 
