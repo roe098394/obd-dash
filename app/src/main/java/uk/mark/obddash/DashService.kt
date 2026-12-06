@@ -60,6 +60,7 @@ class DashService : Service() {
         // Only keep the CPU awake while charging (= car running). With the car off overnight
         // the phone sleeps normally, so the battery isn't drained.
         setAwake(isCharging())
+        Power.applyDimAll(this, isCharging())
         running = true
         startUnlockWatch()
         return START_STICKY
@@ -104,6 +105,7 @@ class DashService : Service() {
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             setAwake(intent.action == Intent.ACTION_POWER_CONNECTED)
+            Power.applyDimAll(context, intent.action == Intent.ACTION_POWER_CONNECTED)
             if (intent.action == Intent.ACTION_POWER_CONNECTED) {
                 handler.removeCallbacks(screenOffTick)
                 startUnlockWatch()

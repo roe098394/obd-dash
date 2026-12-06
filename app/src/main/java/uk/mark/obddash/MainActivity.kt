@@ -155,6 +155,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
         Power.dimPanel(this)
+        Power.applyDimAll(this)
+        // Ask once for "Modify system settings" so the whole phone can be dimmed in the car.
+        if (!Power.canDimAll(this) && !prefs.getBoolean("dimAllAsked", false)) {
+            prefs.edit().putBoolean("dimAllAsked", true).apply()
+            Power.askDimAllPermission(this)
+        }
         // Show the dash over the lock screen and switch the screen on, so it comes up in the car
         // without typing the phone's code. Other apps still need unlocking.
         if (Build.VERSION.SDK_INT >= 27) {
@@ -800,6 +806,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 "Dongle log (for fixing problems)",
                 "Stop other music apps on this phone: " + if (prefs.getBoolean(VoiceNoteService.KEY_BLOCK_MUSIC, true)) "ON" else "OFF",
                 if (packageManager.getLaunchIntentForPackage(CLAUDE_PKG) != null) "Open Claude app" else "Get Claude app (download)",
+                "Dim phone screen everywhere while charging: " +
+                    if (!Power.canDimAll(this)) "OFF (tap to allow)" else if (Power.dimAllOn(this)) "ON" else "OFF",
             )) { _, i ->
                 when (i) {
                     0 -> pickDevice()
@@ -817,6 +825,17 @@ class MainActivity : Activity(), ObdConnection.Listener {
                             else "Other music apps can play again"
                     }
                     10 -> getClaudeApp()
+                    11 -> if (!Power.canDimAll(this)) {
+                        prefs.edit().putBoolean(Power.KEY_DIM_ALL, true).apply()
+                        statusText.text = "Turn on \"Allow modifying system settings\" for C1 Dash, then come back"
+                        Power.askDimAllPermission(this)
+                    } else {
+                        val on = !Power.dimAllOn(this)
+                        prefs.edit().putBoolean(Power.KEY_DIM_ALL, on).apply()
+                        Power.applyDimAll(this)
+                        statusText.text = if (on) "Phone screen will be at lowest brightness while charging"
+                            else "Phone brightness put back to normal"
+                    }
                     else -> AlertDialog.Builder(this)
                         .setTitle("Dongle log")
                         .setMessage(ObdConnection.log())
