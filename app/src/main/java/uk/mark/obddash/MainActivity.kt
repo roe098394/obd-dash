@@ -1509,7 +1509,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     // ---------- Battery saver ----------
-    // On the car cable but still losing charge (meter amber) for ~30 s: Rusty stands still and
+    // On the car cable but still losing charge (meter amber) for ~30 s:
     // the dongle is read once a second instead of twice. Back to normal once it's been gaining
     // properly for ~30 s. Turbo still gets fast readings.
 
@@ -1532,7 +1532,6 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private fun setSaver(on: Boolean) {
         saverOn = on
         losingTicks = 0; gainingTicks = 0
-        if (::rustyView.isInitialized) rustyView.saver = on
         obd?.cycleMs = if (on) 1000L else 500L
         if (::statusText.isInitialized) statusText.text = if (on) "Battery saver on – charger can't keep up" else "Battery saver off – charging OK"
     }
