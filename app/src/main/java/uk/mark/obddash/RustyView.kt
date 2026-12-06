@@ -34,6 +34,7 @@ class RustyView(context: Context) : FrameLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = (v * density).toInt()
 
+    private val dial = FrameLayout(context)
     private val video = TextureView(context)
     private val ring = View(context)
     private val shade = View(context)
@@ -48,19 +49,20 @@ class RustyView(context: Context) : FrameLayout(context) {
     private var videoH = 480
 
     init {
-        setBackgroundColor(0xFF0A0E15.toInt())
-        outlineProvider = object : ViewOutlineProvider() {
+        // A round dial, like the gauges: the clip plays inside a circle with a bezel ring.
+        dial.setBackgroundColor(0xFFF7F5F2.toInt())   // matches the clips' paper-white background
+        dial.outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, dp(18f).toFloat())
+                outline.setOval(0, 0, view.width, view.height)
             }
         }
-        clipToOutline = true
-
-        addView(video, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        dial.clipToOutline = true
+        dial.addView(video, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         shade.setBackgroundColor(Color.BLACK)
         shade.alpha = 0f
-        addView(shade, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(ring, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        dial.addView(shade, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(dial, LayoutParams(0, 0, Gravity.CENTER))
+        addView(ring, LayoutParams(0, 0, Gravity.CENTER))
 
         bubble.apply {
             setTextColor(0xFF111111.toInt())
@@ -109,6 +111,21 @@ class RustyView(context: Context) : FrameLayout(context) {
         }
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val size = minOf(w, h) - dp(4f)
+        if (size <= 0) return
+        post {
+            dial.layoutParams = LayoutParams(size, size, Gravity.CENTER)
+            ring.layoutParams = LayoutParams(size, size, Gravity.CENTER)
+            bubble.maxWidth = (size * 0.78f).toInt()
+            (bubble.layoutParams as LayoutParams).topMargin = (h - size) / 2 + (size * 0.10f).toInt()
+            (status.layoutParams as LayoutParams).bottomMargin = (h - size) / 2 + (size * 0.08f).toInt()
+            status.maxWidth = (size * 0.8f).toInt()
+            requestLayout()
+        }
+    }
+
     /** Switch to another clip (does nothing if it's already playing). */
     fun play(c: Clip) {
         if (c == clip && player != null) return
@@ -151,19 +168,18 @@ class RustyView(context: Context) : FrameLayout(context) {
         }
     }
 
-    /** Fill the panel, cropping the sides if needed, keeping Rusty (left of centre) in view. */
+    /** Fill the circle with the clip's full height, centred on Rusty (who sits left of centre). */
     private fun fit() {
         val vw = video.width.toFloat()
         val vh = video.height.toFloat()
         if (vw <= 0 || vh <= 0) return
-        val scale = maxOf(vw / videoW, vh / videoH)
-        val sw = videoW * scale / vw
-        val sh = videoH * scale / vh
+        val h = vh * ZOOM
+        val w = h * videoW / videoH
         val m = Matrix()
-        m.setScale(sw, sh, vw / 2f, vh / 2f)
-        // Nudge right a little when cropping, since he sits left of centre in the clips.
-        val spare = videoW * scale - vw
-        if (spare > 0) m.postTranslate(spare * 0.12f, 0f)
+        // TextureView stretches the video to the view; rescale to the real shape, then move it so
+        // FOCUS_X of the picture lands in the middle of the dial.
+        m.setScale(w / vw, h / vh)
+        m.postTranslate(vw / 2f - FOCUS_X * w, vh / 2f - FOCUS_Y * h)
         video.setTransform(m)
     }
 
@@ -176,9 +192,9 @@ class RustyView(context: Context) : FrameLayout(context) {
     /** Coloured glow round the panel (green listening, amber/red warnings), or none. */
     fun setRing(color: Int?) {
         ring.background = GradientDrawable().apply {
-            cornerRadius = dp(18f).toFloat()
+            shape = GradientDrawable.OVAL
             setColor(Color.TRANSPARENT)
-            setStroke(dp(if (color == null) 2f else 5f), color ?: 0xFF2A3446.toInt())
+            setStroke(dp(if (color == null) 5f else 7f), color ?: 0xFF2A3446.toInt())
         }
     }
 
@@ -211,6 +227,10 @@ class RustyView(context: Context) : FrameLayout(context) {
 
     companion object {
         private const val LISTEN_LOOP_FROM = 2500
+        /** Where Rusty is in the clips (fraction of width/height) and how far to zoom in. */
+        private const val FOCUS_X = 0.44f
+        private const val FOCUS_Y = 0.50f
+        private const val ZOOM = 0.92f
         private const val LISTEN_LOOP_TO = 7200
     }
 }

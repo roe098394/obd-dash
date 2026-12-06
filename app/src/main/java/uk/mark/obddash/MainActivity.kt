@@ -1701,6 +1701,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
         bar.addView(radioButton)
         turboButton = button("Turbo") { setTurbo(!engine.isOn) }
         bar.addView(turboButton)
+        // Hand the car radio's Bluetooth to the iPhone and back (OBD stays connected).
+        iphoneButton = button("") { iphonePressed() }
+        bar.addView(iphoneButton)
+        updateIphoneButton()
+        // Footwell light (turns the screen into a lamp).
+        bar.addView(button("💡") { startActivity(Intent(this, LightActivity::class.java)) })
         bar.addView(button("Setup") { setupMenu() })
         // Since the screen was made squarer for the car radio there isn't room for every button at
         // its natural width, so the buttons share whatever is left after the clock and countdown,
@@ -1740,25 +1746,6 @@ class MainActivity : Activity(), ObdConnection.Listener {
             android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, dp(44f), Gravity.TOP or Gravity.START
         ).apply { setMargins(dp(10f), dp(8f), 0, 0) })
         updateHotspotButton()
-
-        // Under it: hand the car radio's Bluetooth to the iPhone and back (OBD stays connected).
-        iphoneButton = button("") { iphonePressed() }
-        iphoneButton.minWidth = 0
-        iphoneButton.minimumWidth = 0
-        iphoneButton.setPadding(dp(12f), 0, dp(12f), dp(4f))
-        frame.addView(iphoneButton, android.widget.FrameLayout.LayoutParams(
-            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, dp(44f), Gravity.TOP or Gravity.START
-        ).apply { setMargins(dp(10f), dp(58f), 0, 0) })
-        updateIphoneButton()
-
-        // And under that: footwell light (turns the screen into a lamp).
-        val lightButton = button("💡") { startActivity(Intent(this, LightActivity::class.java)) }
-        lightButton.minWidth = 0
-        lightButton.minimumWidth = 0
-        lightButton.setPadding(dp(12f), 0, dp(12f), dp(4f))
-        frame.addView(lightButton, android.widget.FrameLayout.LayoutParams(
-            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, dp(44f), Gravity.TOP or Gravity.START
-        ).apply { setMargins(dp(10f), dp(108f), 0, 0) })
 
         setContentView(frame)
         hideSystemBars()
