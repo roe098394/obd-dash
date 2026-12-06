@@ -29,8 +29,8 @@ class RustyView(context: Context) : FrameLayout(context) {
     /** Clips not made yet fall back to the idle one. */
     enum class Clip(val res: Int) {
         IDLE(R.raw.rusty_idle),
-        LISTENING(R.raw.rusty_idle),
-        TALKING(R.raw.rusty_idle),
+        LISTENING(R.raw.rusty_listening),
+        TALKING(R.raw.rusty_talking),
     }
 
     private val density = resources.displayMetrics.density
