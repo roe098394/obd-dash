@@ -1,0 +1,14 @@
+{
+  "date": "2026-12-06",
+  "miles": 0,
+  "driveMins": 0,
+  "idleMins": 0,
+  "fuelLitres": 0,
+  "fuelCost": 0,
+  "fuelBought": 0,
+  "fuelPrice": 153.9,
+  "tankLitres": 5,
+  "tankSize": 35,
+  "milesLeft": 66,
+  "updated": "2026-12-06T11:04:26+0000"
+}
