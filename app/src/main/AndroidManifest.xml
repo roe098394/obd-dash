@@ -75,20 +75,6 @@
             </intent-filter>
         </activity>
 
-        <!-- The car AI companion: eyes, talk button, Claude brain. Also shows as its own app so it can be pinned on C1 Home. -->
-        <activity
-            android:name=".CompanionActivity"
-            android:exported="true"
-            android:label="C1 Rusty"
-            android:screenOrientation="landscape"
-            android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-
         <activity
             android:name=".LightActivity"
             android:exported="false"

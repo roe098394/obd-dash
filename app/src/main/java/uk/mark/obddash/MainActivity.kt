@@ -36,6 +36,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     private lateinit var tempGauge: CoolantBarView
     private lateinit var rpmGauge: GaugeView
+    private lateinit var rustyView: RustyView
+    private lateinit var rusty: Rusty
     private lateinit var idleText: TextView
     private lateinit var fuelTank: FuelTankView
     private lateinit var costText: TextView
@@ -216,6 +218,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == Rusty.REQ_MIC) {
+            if (::rusty.isInitialized) rusty.onMicPermission(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
+            return
+        }
         if (requestCode == 2) {
             updateVoiceButton()
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) voiceSettings()
@@ -234,6 +240,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
         hideSystemBars()
         updateVoiceButton()
         reviveListener()
+        if (::rusty.isInitialized) rusty.onResume()
+    }
+
+    override fun onPause() {
+        if (::rusty.isInitialized) rusty.onPause()
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -242,6 +254,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     override fun onDestroy() {
+        if (::rusty.isInitialized) rusty.onDestroy()
         releaseLandscape()
         if (::fuel.isInitialized) fuel.save()
         tts?.shutdown()
@@ -435,9 +448,6 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     // ---------- Companion ----------
 
-    private fun openCompanion() {
-        startActivity(Intent(this, CompanionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
-    }
 
     // ---------- Maps button ----------
 
@@ -1604,7 +1614,13 @@ class MainActivity : Activity(), ObdConnection.Listener {
         rpmGauge = GaugeView(this, "REVS", "×1000 rpm", 7000f, 6000f,
             minorStep = 500f, majorStep = 1000f, labelDivide = 1000f)
         tempGauge = CoolantBarView(this)
-        top.addView(rpmGauge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.4f))
+        // Rusty, the animated mechanic, sits where the rev dial used to be (revs aren't shown any more;
+        // the dial still exists off-screen so the shift beep etc. keep working).
+        rustyView = RustyView(this)
+        top.addView(rustyView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.4f).apply {
+            setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
+        })
+        rusty = Rusty(this, prefs, rustyView)
         top.addView(tempGauge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
 
         val tiles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1678,7 +1694,6 @@ class MainActivity : Activity(), ObdConnection.Listener {
             }
         })
         bar.addView(button("Maps") { openMaps() })
-        bar.addView(button(prefs.getString(Brain.KEY_NAME, "Rusty")?.ifEmpty { "Rusty" } ?: "Rusty") { openCompanion() })
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
         radioButton = button("Radio") { radioPressed() }

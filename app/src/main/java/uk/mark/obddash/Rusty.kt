@@ -1,0 +1,447 @@
+package uk.mark.obddash
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
+import android.util.TypedValue
+import android.view.View
+import android.widget.EditText
+import android.widget.LinearLayout
+import java.util.Calendar
+
+/**
+ * Rusty, the car AI companion, living on the dash (in the panel where the rev dial was).
+ * Claude is the brain, ElevenLabs (or the phone) the voice and ears, and [RustyView] shows his
+ * animated clips: idle, listening, talking.
+ *
+ * Tap him to talk; long-press for his settings. How he wakes up is a setting:
+ *  - Tap to talk: tap, say your bit.
+ *  - Wake word: always listening, but only answers when you say his name first.
+ *  - Always listening: answers anything said (the mic is muted while he talks).
+ */
+class Rusty(private val act: Activity, private val prefs: SharedPreferences, private val view: RustyView) {
+
+    private val brain = Brain(prefs)
+    private val ears = Ears(act, prefs)
+    private val voice = Voice(act, prefs)
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var visible = false
+    @Volatile private var state = State.IDLE
+    /** Set as soon as a note finishes, cleared once Rusty's had his say (or decided not to). */
+    @Volatile private var commentPending = false
+    private var listeningHandsFree = false
+
+    private enum class State { IDLE, LISTENING, THINKING, TALKING }
+
+    private val mode: String get() = prefs.getString(KEY_MODE, MODE_TAP) ?: MODE_TAP
+
+    private val tick = object : Runnable {
+        override fun run() {
+            showWarnings()
+            handler.postDelayed(this, 2000)
+        }
+    }
+
+    init {
+        view.setOnClickListener { talkPressed() }
+        view.setOnLongClickListener { settings(); true }
+        act.registerReceiver(powerReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        })
+        setState(State.IDLE)
+    }
+
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.action == Intent.ACTION_POWER_CONNECTED) {
+                view.status(null)
+                if (state == State.IDLE && mode != MODE_TAP) handler.postDelayed({ startListening(handsFree = true) }, 1500)
+            } else {
+                // Off charge: stop listening in the background to save battery.
+                if (state == State.LISTENING && listeningHandsFree) { ears.stop(); setState(State.IDLE) }
+                if (mode != MODE_TAP) view.status("Battery saver – tap me to talk")
+            }
+        }
+    }
+
+    // ---------- Lifecycle (called by the dash) ----------
+
+    fun onResume() {
+        visible = true
+        handler.removeCallbacks(tick)
+        tick.run()
+        VoiceNoteService.companion = noteHook
+        if (!brain.hasKey) {
+            view.status("Long-press me and add your Claude key")
+        } else if (state == State.IDLE && mode != MODE_TAP) {
+            handler.postDelayed({ startListening(handsFree = true) }, 600)
+        }
+    }
+
+    fun onPause() {
+        visible = false
+        handler.removeCallbacks(tick)
+        // Don't keep the mic open behind other apps.
+        if (state == State.LISTENING) { ears.stop(); setState(State.IDLE) }
+    }
+
+    fun onDestroy() {
+        if (VoiceNoteService.companion === noteHook) VoiceNoteService.companion = null
+        try { act.unregisterReceiver(powerReceiver) } catch (_: Exception) {}
+        ears.stop()
+        voice.shutdown()
+        handler.removeCallbacksAndMessages(null)
+    }
+
+    /** The dash forwards the mic permission answer here. */
+    fun onMicPermission(granted: Boolean) {
+        if (granted) startListening(mode != MODE_TAP) else view.status("I need the microphone to hear you")
+    }
+
+    // ---------- Warnings / night ----------
+
+    private fun showWarnings() {
+        if (state == State.IDLE || state == State.THINKING) {
+            view.setRing(when (CarState.warnLevel) {
+                2 -> EyesView.RED
+                1 -> Look.AMBER
+                else -> null
+            })
+        }
+        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        view.setNight(h >= 19 || h < 7)
+    }
+
+    // ---------- WhatsApp voice notes ----------
+
+    private val noteHook: VoiceNoteService.Companion.CompanionHook = object : VoiceNoteService.Companion.CompanionHook {
+        override fun noteStarting() {
+            handler.post {
+                when (state) {
+                    State.LISTENING -> { ears.stop(); setState(State.IDLE) }
+                    State.TALKING -> { voice.stop(); ears.releaseMic(); setState(State.IDLE) }
+                    else -> {}
+                }
+                view.status("🎤 Voice note…")
+            }
+        }
+
+        override fun notePlayed(file: java.io.File, who: String) {
+            commentPending = true
+            handler.post { reactToNote(file, who) }
+        }
+
+        override fun busy(): Boolean =
+            commentPending || state == State.THINKING || state == State.TALKING
+    }
+
+    /** Types out the note that just played and has Rusty pass comment on it. */
+    private fun reactToNote(file: java.io.File, who: String) {
+        if (!visible || !brain.hasKey || !prefs.getBoolean(KEY_NOTE_COMMENTS, true)) { afterReply(); return }
+        if (!ears.usingCloud) { afterReply(); return }   // needs ElevenLabs to hear what was said
+        if (state != State.IDLE) { commentPending = false; return }
+        setState(State.THINKING)
+        view.status("🎤 $who")
+        ears.transcribeFile(file) { text, _ ->
+            if (state != State.THINKING) { commentPending = false; return@transcribeFile }
+            setState(State.IDLE)
+            if (text.isNullOrBlank()) { afterReply(); return@transcribeFile }
+            view.status("🎤 $who: “${text.take(60)}${if (text.length > 60) "…" else ""}”")
+            think("(Not me talking: a WhatsApp voice note from $who just played out loud in the car. " +
+                "It said: \"$text\". Give one short, sarcastic, cheeky comment on it, like you " +
+                "couldn't help overhearing. Don't repeat it back word for word, and don't be nasty about the person.)")
+        }
+    }
+
+    // ---------- Talking ----------
+
+    fun talkPressed() {
+        when (state) {
+            State.TALKING -> { voice.stop(); ears.releaseMic(); setState(State.IDLE); afterReply() }
+            State.LISTENING -> {
+                ears.stop()
+                setState(State.IDLE)
+                if (listeningHandsFree) {
+                    // Waiting in the background: a tap means "I'm talking to you now".
+                    lastPress = System.currentTimeMillis()
+                    startListening(handsFree = false)
+                }
+            }
+            State.THINKING -> {}
+            State.IDLE -> {
+                // A tap counts as saying his name, so no wake word needed.
+                lastPress = System.currentTimeMillis()
+                ears.stop()
+                startListening(handsFree = false)
+            }
+        }
+    }
+
+    private fun startListening(handsFree: Boolean) {
+        if (!visible || state != State.IDLE) return
+        // Battery saver: hands-free listening only while charging (car on) and not nearly flat.
+        if (handsFree && !Power.handsFreeOk(act)) {
+            view.status("Battery saver – tap me to talk")
+            return
+        }
+        // A WhatsApp voice note is playing: wait for it.
+        if (VoiceNoteService.playingNote) {
+            if (mode != MODE_TAP) handler.postDelayed({ startListening(true) }, 2000)
+            else view.status("Hang on, a voice note's playing")
+            return
+        }
+        if (!brain.hasKey) { settings(); return }
+        if (act.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            act.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            return
+        }
+        if (!ears.canHear()) {
+            view.status("I can't hear without an ElevenLabs key – long-press me")
+            return
+        }
+        listeningHandsFree = handsFree
+        setState(State.LISTENING)
+        val wait = if (handsFree) 60_000L else 8_000L
+        ears.listen(wait, object : Ears.Listener {
+            override fun onListening() {
+                if (!handsFree) view.status("Listening…")
+            }
+            override fun onHeard() { view.status("…") }
+            override fun onDone(text: String?, error: String?) {
+                if (state != State.LISTENING) return
+                setState(State.IDLE)
+                when {
+                    error != null -> {
+                        view.status(error)
+                        // A real problem: pause hands-free for a bit rather than looping on it.
+                        if (mode != MODE_TAP) handler.postDelayed({ startListening(true) }, 15_000)
+                    }
+                    text == null -> {
+                        if (!handsFree) view.status("Didn't catch that" +
+                            (if (ears.lastReport.isNotEmpty()) "  (${ears.lastReport})" else ""))
+                        afterReply()
+                    }
+                    else -> heard(text)
+                }
+            }
+        })
+    }
+
+    /** Words came in. In wake-word mode, only carry on if he said the name. */
+    private fun heard(text: String) {
+        var said = text
+        if (mode == MODE_WAKE && state == State.IDLE && !wakeJustPressed()) {
+            val name = brain.name()
+            val idx = said.indexOf(name, ignoreCase = true)
+            if (idx < 0) { ears.releaseMic(); afterReply(); return }          // not for us
+            said = said.substring(idx + name.length).trimStart(',', '.', '!', '?', ' ')
+            if (said.isEmpty()) {
+                // Just the name: answer, then listen for the actual question.
+                speak("Yeah?") { listenForFollowUp() }
+                return
+            }
+        }
+        lastPress = 0L
+        view.status("“$said”")
+        think(said)
+    }
+
+    private var lastPress = 0L
+    private fun wakeJustPressed() = System.currentTimeMillis() - lastPress < 20_000
+
+    private fun listenForFollowUp() {
+        lastPress = System.currentTimeMillis()   // next words don't need the name
+        startListening(handsFree = false)
+    }
+
+    private fun think(said: String) {
+        setState(State.THINKING)
+        brain.ask(said) { reply, error ->
+            if (error != null) {
+                setState(State.IDLE)
+                view.status(error)
+                speak("Sorry, I can't reach my brain right now.") { afterReply() }
+                return@ask
+            }
+            val words = reply?.ifEmpty { null } ?: "Hmm."
+            speak(words) { afterReply() }
+        }
+    }
+
+    private fun speak(text: String, then: () -> Unit) {
+        setState(State.TALKING)
+        view.say(text)
+        voice.say(text, throughCall = ears.carMicActive) {
+            ears.releaseMic()
+            setState(State.IDLE)
+            then()
+        }
+    }
+
+    /** After he's answered (or heard nothing), go back to listening if it's hands-free. */
+    private fun afterReply() {
+        commentPending = false
+        if (!visible) return
+        if (mode != MODE_TAP) handler.postDelayed({ startListening(handsFree = true) }, 400)
+    }
+
+    private fun setState(s: State) {
+        state = s
+        when (s) {
+            State.IDLE -> { view.play(RustyView.Clip.IDLE); view.setRing(null); showWarnings() }
+            State.LISTENING -> {
+                // Background (hands-free) listening stays idle-looking; a tap gets the hand to the ear.
+                view.play(if (listeningHandsFree) RustyView.Clip.IDLE else RustyView.Clip.LISTENING)
+                view.setRing(Look.GREEN)
+            }
+            State.THINKING -> { view.play(RustyView.Clip.LISTENING); view.setRing(EyesView.PURPLE) }
+            State.TALKING -> {
+                view.play(RustyView.Clip.TALKING)
+                view.setRing(if (CarState.warnLevel >= 2) EyesView.RED else EyesView.CYAN)
+            }
+        }
+    }
+
+    // ---------- Settings ----------
+
+    fun settings() {
+        val modeName = when (mode) { MODE_WAKE -> "Wake word (say \"${brain.name()}\")"; MODE_ALWAYS -> "Always listening"; else -> "Tap to talk" }
+        AlertDialog.Builder(act)
+            .setTitle("${brain.name()}'s settings")
+            .setItems(arrayOf(
+                "How to wake him: $modeName",
+                "Claude key: " + if (brain.hasKey) "added ✓" else "NOT SET (tap to add)",
+                "ElevenLabs key (nice voice + hearing): " + if (voice.usingPaid) "added ✓" else "not set – using the phone's voice",
+                "Voice: " + if (voice.usingPaid) voice.voiceName() else "phone's own voice",
+                "Microphone: " + if (ears.wantsCarMic()) "car radio (Bluetooth, opens a call)" else "phone (boosted)",
+                "Name: ${brain.name()}",
+                "Comment on WhatsApp voice notes: " + if (prefs.getBoolean(KEY_NOTE_COMMENTS, true)) "ON" else "OFF",
+                "Swearing: " + if (prefs.getBoolean(Brain.KEY_SWEARING, true)) "ON (tap for clean mode when kids are in)" else "OFF – clean mode",
+                "Forget this chat",
+            )) { _, i ->
+                when (i) {
+                    0 -> chooseMode()
+                    1 -> keyDialog("Claude key", "From console.anthropic.com → API keys (starts sk-ant-)", Brain.KEY_CLAUDE)
+                    2 -> keyDialog("ElevenLabs key", "From elevenlabs.io → Developers → API keys. Needs Text to Speech, Speech to Text and Voices (read) allowed.", Voice.KEY_ELEVEN)
+                    3 -> chooseVoice()
+                    4 -> {
+                        val car = !ears.wantsCarMic()
+                        prefs.edit().putString(Ears.KEY_MIC, if (car) Ears.MIC_CAR else Ears.MIC_PHONE).apply()
+                        view.status(if (car) "Listening through the car radio's mic" else "Listening through the phone's mic")
+                    }
+                    5 -> textDialog("Companion's name", "Also his wake word", Brain.KEY_NAME, brain.name())
+                    6 -> {
+                        val on = !prefs.getBoolean(KEY_NOTE_COMMENTS, true)
+                        prefs.edit().putBoolean(KEY_NOTE_COMMENTS, on).apply()
+                        view.say(if (on) "I'll have my say on your voice notes." else "Fine, I'll keep my opinions to myself.")
+                    }
+                    7 -> {
+                        val on = !prefs.getBoolean(Brain.KEY_SWEARING, true)
+                        prefs.edit().putBoolean(Brain.KEY_SWEARING, on).apply()
+                        view.say(if (on) "Gloves off, then." else "Clean mode. I'll mind me language.")
+                    }
+                    else -> { brain.forget(); view.say("Fresh start.") }
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun chooseMode() {
+        val keys = arrayOf(MODE_TAP, MODE_WAKE, MODE_ALWAYS)
+        val names = arrayOf("Tap to talk", "Wake word – say \"${brain.name()}\" first", "Always listening")
+        AlertDialog.Builder(act)
+            .setTitle("How should he wake up?")
+            .setSingleChoiceItems(names, keys.indexOf(mode).coerceAtLeast(0)) { d, i ->
+                prefs.edit().putString(KEY_MODE, keys[i]).apply()
+                d.dismiss()
+                ears.stop()
+                setState(State.IDLE)
+                if (keys[i] != MODE_TAP) startListening(handsFree = true)
+            }
+            .show()
+    }
+
+    private fun keyDialog(title: String, help: String, key: String) {
+        val box = EditText(act).apply {
+            hint = "Paste the key here"
+            setSingleLine()
+            setText(prefs.getString(key, ""))
+        }
+        AlertDialog.Builder(act)
+            .setTitle(title)
+            .setMessage("$help\n\nIt's kept on this phone only.")
+            .setView(wrap(box))
+            .setPositiveButton("Save") { _, _ ->
+                prefs.edit().putString(key, box.text.toString().trim()).apply()
+                view.status("Saved")
+                setState(State.IDLE)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun textDialog(title: String, help: String, key: String, now: String) {
+        val box = EditText(act).apply { setSingleLine(); setText(now) }
+        AlertDialog.Builder(act)
+            .setTitle(title)
+            .setMessage(help)
+            .setView(wrap(box))
+            .setPositiveButton("Save") { _, _ ->
+                val v = box.text.toString().trim()
+                if (v.isNotEmpty()) prefs.edit().putString(key, v).apply()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun chooseVoice() {
+        if (!voice.usingPaid) {
+            AlertDialog.Builder(act)
+                .setMessage("Add an ElevenLabs key first. Until then he uses the phone's own voice.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        view.status("Getting your voices…")
+        voice.listVoices { list, err ->
+            if (list == null) { view.status(err ?: "Couldn't get voices"); return@listVoices }
+            view.status(null)
+            val labels = list.map { if (it.about.isEmpty()) it.name else "${it.name}  (${it.about})" }.toTypedArray()
+            AlertDialog.Builder(act)
+                .setTitle("Pick a voice (he'll say hello)")
+                .setItems(labels) { _, i ->
+                    prefs.edit().putString(Voice.KEY_VOICE_ID, list[i].id).putString(Voice.KEY_VOICE_NAME, list[i].name).apply()
+                    speak("Alright Mark, this is how I sound now.") { setState(State.IDLE) }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun dp(v: Float): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, act.resources.displayMetrics).toInt()
+
+    private fun wrap(v: View): View = LinearLayout(act).apply {
+        setPadding(dp(20f), dp(8f), dp(20f), 0)
+        addView(v, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
+
+    companion object {
+        const val KEY_MODE = "companionMode"
+        const val KEY_NOTE_COMMENTS = "companionNoteComments"
+        const val MODE_TAP = "tap"
+        const val MODE_WAKE = "wake"
+        const val MODE_ALWAYS = "always"
+        const val REQ_MIC = 7
+    }
+}
