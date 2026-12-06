@@ -28,7 +28,7 @@ import kotlin.math.abs
  * The companion's hearing. Listens for one thing Mark says and hands back the words.
  *
  * Three ways, picked automatically:
- *  0. OpenAI Whisper, if an OpenAI key is set. Best at road noise and accents, so it wins.
+ *  0. OpenAI Whisper, if an OpenAI key is set and it's picked in settings (ElevenLabs is the default).
  *  1. ElevenLabs speech-to-text, if an ElevenLabs key is set. The phone listens itself, waits
  *     until he stops talking, then sends just that bit of audio off to be typed out. Works on
  *     the P30 Pro without Google.
@@ -53,7 +53,10 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
     @Volatile private var micOpen = false
     private var recognizer: SpeechRecognizer? = null
 
-    val usingWhisper: Boolean get() = openaiKey().isNotEmpty()
+    /** Whisper only if he's picked it (or there's no ElevenLabs key) – ElevenLabs heard him best. */
+    val usingWhisper: Boolean get() = openaiKey().isNotEmpty() &&
+        (prefs.getString(KEY_ENGINE, ENGINE_ELEVEN) == ENGINE_WHISPER || elevenKey().isEmpty())
+    val hasWhisperKey: Boolean get() = openaiKey().isNotEmpty()
     val usingCloud: Boolean get() = usingWhisper || elevenKey().isNotEmpty()
 
     private val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -272,6 +275,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 }
                 rec.startRecording()
                 main.post { l.onListening() }
+                var silencedChecked = false
 
                 val frame = ShortArray(rate / 50)          // 20 ms
                 val pcm = ByteArrayOutputStream()
@@ -294,6 +298,18 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                     for (i in 0 until n) sum += abs(frame[i].toInt())
                     val level = sum.toDouble() / n
                     if (level > peak) peak = level
+                    if (!silencedChecked && Build.VERSION.SDK_INT >= 29) {
+                        silencedChecked = true
+                        try {
+                            if (rec!!.activeRecordingConfiguration?.isClientSilenced == true) {
+                                try { rec!!.stop() } catch (_: Exception) {}
+                                rec!!.release(); rec = null; micOpen = false
+                                releaseCarMic(); busy = false
+                                main.post { l.onDone(null, "Another app has the mic (a Claude call?) – I can't hear you till it's done") }
+                                return@Thread
+                            }
+                        } catch (_: Exception) {}
+                    }
                     // Dead silence for the first 1.5 s on the car mic: some phones only pass the
                     // radio's mic to the plain MIC source, so try that once.
                     if (car && !switched && !talking) {
@@ -311,7 +327,11 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                             }
                         }
                     }
-                    val loud = level > maxOf(noise * 2.6, if (car) 180.0 else 250.0)
+                    // Once he's talking, a lower bar counts as still talking, so the quiet ends
+                    // of words and short "um" pauses don't get mistaken for him finishing.
+                    val bar = if (talking) maxOf(noise * 1.8, if (car) 140.0 else 180.0)
+                              else maxOf(noise * 2.6, if (car) 180.0 else 250.0)
+                    val loud = level > bar
                     if (!talking) {
                         if (!loud) noise = noise * 0.97 + level * 0.03
                         preRoll.addLast(frame.copyOf(n))
@@ -329,13 +349,13 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                         writePcm(pcm, frame, n)
                         talkMs += 20
                         quietMs = if (loud) 0 else quietMs + 20
-                        if (quietMs >= 700 || talkMs >= 15_000) break
+                        if (quietMs >= END_PAUSE_MS || talkMs >= 20_000) break
                     }
                 }
                 try { rec!!.stop() } catch (_: Exception) {}
                 rec!!.release(); rec = null; micOpen = false
                 if (!car) boostOff()   // done with the mic: let the radio play normally again
-                lastReport = (if (car) "car mic" else "phone mic") +
+                lastReport = engineName() + ", " + (if (car) "car mic" else "phone mic") +
                     (if (switched && source == MediaRecorder.AudioSource.MIC) " (2nd try)" else "") +
                     ", loudest ${peak.toInt()}, background ${noise.toInt()}"
                 // If he said something, keep the radio's call link open so the reply can go
@@ -402,6 +422,14 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
 
     /** OpenAI Whisper. The prompt gives it the names and words he uses so it spells them right. */
     private fun whisper(audio: ByteArray, fileName: String, mime: String): Pair<String?, String?> {
+        val first = whisperWith("gpt-4o-transcribe", audio, fileName, mime)
+        // Older keys/projects may not have the newer model switched on: fall back to whisper-1.
+        if (first.first == null && first.second?.startsWith("Whisper hearing error 4") == true &&
+            first.second?.contains("401") != true) return whisperWith("whisper-1", audio, fileName, mime)
+        return first
+    }
+
+    private fun whisperWith(model: String, audio: ByteArray, fileName: String, mime: String): Pair<String?, String?> {
         return try {
             val boundary = "----c1dash" + System.currentTimeMillis()
             val conn = (URL("https://api.openai.com/v1/audio/transcriptions").openConnection() as HttpURLConnection).apply {
@@ -417,10 +445,10 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 fun field(n: String, v: String) {
                     o.write("--$boundary\r\nContent-Disposition: form-data; name=\"$n\"\r\n\r\n$v\r\n".toByteArray())
                 }
-                field("model", "whisper-1")
+                field("model", model)
                 field("language", "en")
                 field("response_format", "json")
-                field("temperature", "0")
+                if (model == "whisper-1") field("temperature", "0")
                 field("prompt", "Mark talking to $name, the mechanic in his Citroën C1, while driving around Newcastle " +
                     "doing Uber Eats and Just Eat drops. Words like MOT, OBD, fuel, postcode, Greggs, McDonald's, KFC.")
                 o.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$fileName\"\r\nContent-Type: $mime\r\n\r\n".toByteArray())
@@ -481,6 +509,11 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
         private const val RATE = 16000
         const val KEY_MIC = "companionMic2"
         const val KEY_OPENAI = "openaiKey"
+        const val KEY_ENGINE = "hearingEngine"
+        const val ENGINE_ELEVEN = "eleven"
+        const val ENGINE_WHISPER = "whisper"
+        /** How long a pause means he's finished talking. */
+        private const val END_PAUSE_MS = 1200
         const val MIC_CAR = "car"
         const val MIC_PHONE = "phone"
     }

@@ -287,7 +287,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
             }
         }
         lastPress = 0L
-        view.status("“$said”")
+        view.status("“$said”  (${ears.engineName()})")
         think(said)
     }
 
@@ -357,8 +357,9 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                 "How to wake him: $modeName",
                 "Claude key: " + if (brain.hasKey) "added ✓" else "NOT SET (tap to add)",
                 "ElevenLabs key (nice voice + hearing): " + if (voice.usingPaid) "added ✓" else "not set – using the phone's voice",
-                "Whisper key (OpenAI – best hearing): " + if (ears.usingWhisper) "added ✓" else "not set – hearing with ${ears.engineName()}",
+                "Whisper key (OpenAI): " + if (ears.hasWhisperKey) "added ✓" else "not set",
                 "Voice: " + if (voice.usingPaid) voice.voiceName() else "phone's own voice",
+                "Hearing: ${ears.engineName()} (tap to swap ElevenLabs ⇄ Whisper)",
                 "Microphone: " + if (ears.wantsCarMic()) "car radio (Bluetooth, opens a call)" else "phone (boosted)",
                 "Name: ${brain.name()}",
                 "Comment on WhatsApp voice notes: " + if (prefs.getBoolean(KEY_NOTE_COMMENTS, true)) "ON" else "OFF",
@@ -369,20 +370,25 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                     0 -> chooseMode()
                     1 -> keyDialog("Claude key", "From console.anthropic.com → API keys (starts sk-ant-)", Brain.KEY_CLAUDE)
                     2 -> keyDialog("ElevenLabs key", "From elevenlabs.io → Developers → API keys. Needs Text to Speech, Speech to Text and Voices (read) allowed.", Voice.KEY_ELEVEN)
-                    3 -> keyDialog("Whisper key (OpenAI)", "From platform.openai.com → API keys (starts sk-). Needs a bit of credit on the account – about 0.6p a minute of talking. Once it's in, Whisper does all his hearing.", Ears.KEY_OPENAI)
+                    3 -> keyDialog("Whisper key (OpenAI)", "From platform.openai.com → API keys (starts sk-). Needs a bit of credit on the account – about 0.6p a minute of talking. Then use "Hearing" to swap him onto Whisper.", Ears.KEY_OPENAI)
                     4 -> chooseVoice()
                     5 -> {
+                        val whisper = !ears.usingWhisper
+                        prefs.edit().putString(Ears.KEY_ENGINE, if (whisper) Ears.ENGINE_WHISPER else Ears.ENGINE_ELEVEN).apply()
+                        view.status("Now hearing with ${ears.engineName()}")
+                    }
+                    6 -> {
                         val car = !ears.wantsCarMic()
                         prefs.edit().putString(Ears.KEY_MIC, if (car) Ears.MIC_CAR else Ears.MIC_PHONE).apply()
                         view.status(if (car) "Listening through the car radio's mic" else "Listening through the phone's mic")
                     }
-                    6 -> textDialog("Companion's name", "Also his wake word", Brain.KEY_NAME, brain.name())
-                    7 -> {
+                    7 -> textDialog("Companion's name", "Also his wake word", Brain.KEY_NAME, brain.name())
+                    8 -> {
                         val on = !prefs.getBoolean(KEY_NOTE_COMMENTS, true)
                         prefs.edit().putBoolean(KEY_NOTE_COMMENTS, on).apply()
                         view.say(if (on) "I'll have my say on your voice notes." else "Fine, I'll keep my opinions to myself.")
                     }
-                    8 -> {
+                    9 -> {
                         val on = !prefs.getBoolean(Brain.KEY_SWEARING, true)
                         prefs.edit().putBoolean(Brain.KEY_SWEARING, on).apply()
                         view.say(if (on) "Gloves off, then." else "Clean mode. I'll mind me language.")
