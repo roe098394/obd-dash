@@ -86,6 +86,7 @@ object Power {
     // sign is learned: unplugged, the battery can only be draining.
 
     private const val KEY_FLIP = "currentFlip"
+    private var unpluggedSince = 0L
 
     /** Battery current in mA, + = charging the battery, − = draining it. Null if the phone won't say. */
     fun currentMa(c: Context): Int? {
@@ -94,10 +95,18 @@ object Power {
         if (raw == 0 || raw == Int.MIN_VALUE) return null
         var ma = if (kotlin.math.abs(raw) > 20_000) raw / 1000 else raw
         val p = prefs(c)
-        if (!charging(c) && kotlin.math.abs(ma) > 30) {
-            // Unplugged it must be draining – remember which way round this phone reports.
-            val flip = ma > 0
-            if (p.getBoolean(KEY_FLIP, false) != flip) p.edit().putBoolean(KEY_FLIP, flip).apply()
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (charging(c)) {
+            unpluggedSince = 0L
+        } else {
+            if (unpluggedSince == 0L) unpluggedSince = now
+            // Unplugged it must be draining – remember which way round this phone reports. Only
+            // after 30 s off the charger: straight after unplugging (e.g. swapping plugs) the
+            // phone can still report the old charging current and would teach it backwards.
+            if (now - unpluggedSince >= 30_000 && kotlin.math.abs(ma) > 50) {
+                val flip = ma > 0
+                if (p.getBoolean(KEY_FLIP, false) != flip) p.edit().putBoolean(KEY_FLIP, flip).apply()
+            }
         }
         if (p.getBoolean(KEY_FLIP, false)) ma = -ma
         return ma
