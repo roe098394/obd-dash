@@ -80,6 +80,35 @@ object Power {
         }
     }
 
+    // ---------- live charging current ----------
+    // Shows whether the battery is actually gaining on the car cable: "+300mA" going in,
+    // "−200mA" going out. Phones disagree on units (µA or mA) and on which way is plus, so the
+    // sign is learned: unplugged, the battery can only be draining.
+
+    private const val KEY_FLIP = "currentFlip"
+
+    /** Battery current in mA, + = charging the battery, − = draining it. Null if the phone won't say. */
+    fun currentMa(c: Context): Int? {
+        val bm = c.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager ?: return null
+        val raw = try { bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) } catch (_: Exception) { return null }
+        if (raw == 0 || raw == Int.MIN_VALUE) return null
+        var ma = if (kotlin.math.abs(raw) > 20_000) raw / 1000 else raw
+        val p = prefs(c)
+        if (!charging(c) && kotlin.math.abs(ma) > 30) {
+            // Unplugged it must be draining – remember which way round this phone reports.
+            val flip = ma > 0
+            if (p.getBoolean(KEY_FLIP, false) != flip) p.edit().putBoolean(KEY_FLIP, flip).apply()
+        }
+        if (p.getBoolean(KEY_FLIP, false)) ma = -ma
+        return ma
+    }
+
+    /** "+300mA" / "−200mA", or "" if unknown. */
+    fun currentLabel(c: Context): String {
+        val ma = currentMa(c) ?: return ""
+        return if (ma >= 0) " +${ma}mA" else " −${-ma}mA"
+    }
+
     /** Hands-free listening is only worth the battery while charging and not nearly flat. */
     fun handsFreeOk(c: Context): Boolean = charging(c) && percent(c) >= 30
 }

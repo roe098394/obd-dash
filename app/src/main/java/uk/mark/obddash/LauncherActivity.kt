@@ -51,6 +51,8 @@ class LauncherActivity : Activity() {
     private val tick = object : Runnable {
         override fun run() {
             showClock()
+            if (::batteryText.isInitialized)
+                registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { showBattery(it) }
             handler.postDelayed(this, 10_000)
         }
     }
@@ -354,8 +356,10 @@ class LauncherActivity : Activity() {
         val plugged = i.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0
         if (level < 0) return
         val pct = level * 100 / scale.coerceAtLeast(1)
-        batteryText.text = (if (plugged) "⚡" else "") + "$pct%"
-        batteryText.setTextColor(if (pct <= 15 && !plugged) Look.AMBER else Color.WHITE)
+        val ma = Power.currentMa(this)
+        batteryText.text = (if (plugged) "⚡" else "") + "$pct%" + Power.currentLabel(this)
+        batteryText.setTextColor(
+            if ((pct <= 15 && !plugged) || (plugged && ma != null && ma < 0)) Look.AMBER else Color.WHITE)
     }
 
     @Suppress("DEPRECATION")

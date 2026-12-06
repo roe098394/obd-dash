@@ -127,6 +127,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         override fun run() {
             clockText.text = SimpleDateFormat("HH:mm", Locale.UK).format(Date())
             showXmas()
+            refreshBattery()
             clockHandler.postDelayed(this, 10_000)
         }
     }
@@ -1487,14 +1488,23 @@ class MainActivity : Activity(), ObdConnection.Listener {
         val status = i.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
         val charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
             status == android.os.BatteryManager.BATTERY_STATUS_FULL
-        batteryText.text = (if (charging) "\u26A1" else "") + "$pct%"
+        val ma = Power.currentMa(this)
+        batteryText.text = (if (charging) "\u26A1" else "") + "$pct%" + Power.currentLabel(this)
         batteryText.setTextColor(
             when {
                 pct <= 15 && !charging -> GaugeView.RED
                 pct <= 30 && !charging -> Look.AMBER
+                // On the car cable but still losing charge: show it in amber.
+                Power.charging(this) && ma != null && ma < 0 -> Look.AMBER
                 else -> Color.WHITE
             }
         )
+    }
+
+    /** Battery events don't come often, so the current is re-read every clock tick. */
+    private fun refreshBattery() {
+        if (!::batteryText.isInitialized) return
+        registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { showBattery(it) }
     }
 
     // ---------- Radio Bluetooth: this phone or the iPhone ----------
