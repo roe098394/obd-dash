@@ -35,7 +35,12 @@ class Brain(private val prefs: SharedPreferences) {
      * Sends what Mark said. [done] gets the reply text (with any earnings tag already handled),
      * or null and an error message.
      */
-    fun ask(said: String, done: (reply: String?, error: String?) -> Unit) {
+    /** Why the last answer came back empty (e.g. "stop: max_tokens"), for the screen. */
+    @Volatile var lastEmptyWhy = ""
+
+    fun ask(said: String, done: (reply: String?, error: String?) -> Unit) = ask(said, done, retry = true)
+
+    private fun ask(said: String, done: (reply: String?, error: String?) -> Unit, retry: Boolean) {
         val k = key()
         if (k.isEmpty()) { done(null, "No Claude key yet – add it in the companion's settings"); return }
         worker.execute {
@@ -80,10 +85,21 @@ class Brain(private val prefs: SharedPreferences) {
                     if (part.optString("type") == "text") sb.append(part.optString("text"))
                 }
                 val raw = sb.toString().trim()
+                val words = handleTags(raw)
+                if (words.isEmpty() && raw.isEmpty()) {
+                    // Nothing came back: drop this go and ask once more before giving up.
+                    lastEmptyWhy = "stop: " + JSONObject(text).optString("stop_reason", "?")
+                    synchronized(history) {
+                        if (history.isNotEmpty() && history.last().getString("role") == "user") history.removeAt(history.size - 1)
+                    }
+                    if (retry) { ask(said, done, retry = false); return@execute }
+                    main.post { done("", null) }
+                    return@execute
+                }
                 synchronized(history) {
                     history.add(JSONObject().put("role", "assistant").put("content", raw.ifEmpty { "…" }))
                 }
-                main.post { done(handleTags(raw), null) }
+                main.post { done(words.ifEmpty { "Sorted." }, null) }
             } catch (e: Exception) {
                 synchronized(history) {
                     if (history.isNotEmpty() && history.last().getString("role") == "user") history.removeAt(history.size - 1)

@@ -308,8 +308,14 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                 speak("Sorry, I can't reach my brain right now.") { afterReply() }
                 return@ask
             }
-            val words = reply?.ifEmpty { null } ?: "Hmm."
-            speak(words) { afterReply() }
+            if (reply.isNullOrBlank()) {
+                // Claude sent nothing back twice – say so on screen instead of a pointless "Hmm."
+                setState(State.IDLE)
+                view.status("No answer from Claude (${brain.lastEmptyWhy})")
+                afterReply()
+                return@ask
+            }
+            speak(reply) { afterReply() }
         }
     }
 
