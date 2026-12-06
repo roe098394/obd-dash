@@ -68,6 +68,15 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
     val carMicActive: Boolean get() = carMicLive
 
     fun wantsCarMic(): Boolean = prefs.getString(KEY_MIC, MIC_PHONE) == MIC_CAR
+    /** Phone mic without call mode, cleaned up by the phone's noise suppressor/echo canceller/auto volume. */
+    fun wantsPlainMic(): Boolean = prefs.getString(KEY_MIC, MIC_PHONE) == MIC_PLAIN
+
+    /** The three mic choices, in the order the setting cycles through them. */
+    fun micName(): String = when (prefs.getString(KEY_MIC, MIC_PHONE)) {
+        MIC_CAR -> "car radio (Bluetooth, opens a call)"
+        MIC_PLAIN -> "phone – plain + noise suppressor"
+        else -> "phone – call mode (boosted)"
+    }
 
     /** Phone mic in "call mode": the phone boosts the voice and cuts road noise, like on a call. */
     @Volatile private var boostLive = false
@@ -108,7 +117,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
         Thread({
             val car = try { carMicOn() } catch (_: Exception) { false }
             carMicLive = car
-            if (!car) boostOn()
+            if (!car && !wantsPlainMic()) boostOn()
             if (mine != session) { releaseCarMic(); return@Thread }
             main.post {
                 if (mine != session) { releaseCarMic(); return@post }
@@ -264,7 +273,8 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 }
                 // Voice-call recording either way: on the phone mic it brings the phone's voice
                 // boost and noise cutting, which helps a lot with the phone tucked behind the dash.
-                var source = MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                val plain = !car && wantsPlainMic()
+                var source = if (plain) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_COMMUNICATION
                 rec = open(source)
                 if (rec.state != AudioRecord.STATE_INITIALIZED) {
                     rec.release(); rec = null; micOpen = false
@@ -273,6 +283,15 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                     main.post { l.onDone(null, "Couldn't open the microphone – is mic permission on?") }
                     return@Thread
                 }
+                // Plain mode: the same clean-up a call app uses, without switching into call mode.
+                val effects = ArrayList<android.media.audiofx.AudioEffect>()
+                if (plain) {
+                    val id = rec.audioSessionId
+                    try { if (android.media.audiofx.NoiseSuppressor.isAvailable()) android.media.audiofx.NoiseSuppressor.create(id)?.let { it.enabled = true; effects.add(it) } } catch (_: Exception) {}
+                    try { if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) android.media.audiofx.AcousticEchoCanceler.create(id)?.let { it.enabled = true; effects.add(it) } } catch (_: Exception) {}
+                    try { if (android.media.audiofx.AutomaticGainControl.isAvailable()) android.media.audiofx.AutomaticGainControl.create(id)?.let { it.enabled = true; effects.add(it) } } catch (_: Exception) {}
+                }
+                fun dropEffects() { effects.forEach { try { it.release() } catch (_: Exception) {} }; effects.clear() }
                 rec.startRecording()
                 main.post { l.onListening() }
                 var silencedChecked = false
@@ -305,7 +324,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                         try {
                             if (rec!!.activeRecordingConfiguration?.isClientSilenced == true) {
                                 try { rec!!.stop() } catch (_: Exception) {}
-                                rec!!.release(); rec = null; micOpen = false
+                                dropEffects(); rec!!.release(); rec = null; micOpen = false
                                 releaseCarMic(); busy = false
                                 main.post { l.onDone(null, "Another app has the mic (a Claude call?) – I can't hear you till it's done") }
                                 return@Thread
@@ -359,7 +378,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                     }
                 }
                 try { rec!!.stop() } catch (_: Exception) {}
-                rec!!.release(); rec = null; micOpen = false
+                dropEffects(); rec!!.release(); rec = null; micOpen = false
                 if (!car) boostOff()   // done with the mic: let the radio play normally again
                 lastReport = engineName() + ", " + (if (car) "car mic" else "phone mic") +
                     (if (switched && source == MediaRecorder.AudioSource.MIC) " (2nd try)" else "") +
@@ -435,6 +454,10 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
     /** What speech-to-text makes up out of engine noise or silence: treat as nothing heard. */
     private fun isJunk(text: String): Boolean {
         val t = text.lowercase(java.util.Locale.UK).replace(Regex("[^a-z' ]"), " ").trim().replace(Regex("\\s+"), " ")
+        // Another alphabet (it once "heard" Russian): noise it guessed at, not him.
+        val letters = text.count { it.isLetter() }
+        val latin = text.count { it in 'a'..'z' || it in 'A'..'Z' }
+        if (letters > 0 && latin < letters * 0.8) return true
         if (t.isEmpty()) return true
         if (t in setOf("you", "thank you", "thanks", "thanks for watching", "thank you for watching", "bye", "bye bye",
                 "um", "uh", "hmm", "mm", "ah", "oh", "music", "applause", "laughter", "silence", "the", "so", "okay", "ok")) return true
@@ -538,5 +561,6 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
         private const val END_PAUSE_MS = 900
         const val MIC_CAR = "car"
         const val MIC_PHONE = "phone"
+        const val MIC_PLAIN = "plain"
     }
 }

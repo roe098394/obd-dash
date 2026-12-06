@@ -366,7 +366,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                 "Whisper key (OpenAI): " + if (ears.hasWhisperKey) "added ✓" else "not set",
                 "Voice: " + if (voice.usingPaid) voice.voiceName() else "phone's own voice",
                 "Hearing: ${ears.engineName()} (tap to swap ElevenLabs ⇄ Whisper)",
-                "Microphone: " + if (ears.wantsCarMic()) "car radio (Bluetooth, opens a call)" else "phone (boosted)",
+                "Microphone: " + ears.micName() + " (tap to change)",
                 "Name: ${brain.name()}",
                 "Comment on WhatsApp voice notes: " + if (prefs.getBoolean(KEY_NOTE_COMMENTS, true)) "ON" else "OFF",
                 "Swearing: " + if (prefs.getBoolean(Brain.KEY_SWEARING, true)) "ON (tap for clean mode when kids are in)" else "OFF – clean mode",
@@ -384,9 +384,14 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                         view.status("Now hearing with ${ears.engineName()}")
                     }
                     6 -> {
-                        val car = !ears.wantsCarMic()
-                        prefs.edit().putString(Ears.KEY_MIC, if (car) Ears.MIC_CAR else Ears.MIC_PHONE).apply()
-                        view.status(if (car) "Listening through the car radio's mic" else "Listening through the phone's mic")
+                        // Cycle: phone boosted -> phone plain + noise suppressor -> car radio -> ...
+                        val next = when (prefs.getString(Ears.KEY_MIC, Ears.MIC_PHONE)) {
+                            Ears.MIC_PHONE -> Ears.MIC_PLAIN
+                            Ears.MIC_PLAIN -> Ears.MIC_CAR
+                            else -> Ears.MIC_PHONE
+                        }
+                        prefs.edit().putString(Ears.KEY_MIC, next).apply()
+                        view.status("Microphone: " + ears.micName())
                     }
                     7 -> textDialog("Companion's name", "Also his wake word", Brain.KEY_NAME, brain.name())
                     8 -> {
