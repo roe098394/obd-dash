@@ -51,15 +51,6 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
         }
     }
 
-    init {
-        view.setOnClickListener { talkPressed() }
-        view.setOnLongClickListener { settings(); true }
-        act.registerReceiver(powerReceiver, IntentFilter().apply {
-            addAction(Intent.ACTION_POWER_CONNECTED)
-            addAction(Intent.ACTION_POWER_DISCONNECTED)
-        })
-        setState(State.IDLE)
-    }
 
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -72,6 +63,16 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                 if (mode != MODE_TAP) view.status("Battery saver – tap me to talk")
             }
         }
+    }
+
+    init {
+        view.setOnClickListener { talkPressed() }
+        view.setOnLongClickListener { settings(); true }
+        act.registerReceiver(powerReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        })
+        setState(State.IDLE)
     }
 
     // ---------- Lifecycle (called by the dash) ----------
