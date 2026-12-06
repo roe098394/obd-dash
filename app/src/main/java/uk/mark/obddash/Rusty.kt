@@ -370,7 +370,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                     0 -> chooseMode()
                     1 -> keyDialog("Claude key", "From console.anthropic.com → API keys (starts sk-ant-)", Brain.KEY_CLAUDE)
                     2 -> keyDialog("ElevenLabs key", "From elevenlabs.io → Developers → API keys. Needs Text to Speech, Speech to Text and Voices (read) allowed.", Voice.KEY_ELEVEN)
-                    3 -> keyDialog("Whisper key (OpenAI)", "From platform.openai.com → API keys (starts sk-). Needs a bit of credit on the account – about 0.6p a minute of talking. Then use "Hearing" to swap him onto Whisper.", Ears.KEY_OPENAI)
+                    3 -> keyDialog("Whisper key (OpenAI)", "From platform.openai.com → API keys (starts sk-). Needs a bit of credit on the account – about 0.6p a minute of talking. Then use “Hearing” to swap him onto Whisper.", Ears.KEY_OPENAI)
                     4 -> chooseVoice()
                     5 -> {
                         val whisper = !ears.usingWhisper
