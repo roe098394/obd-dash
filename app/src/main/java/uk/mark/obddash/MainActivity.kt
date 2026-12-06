@@ -802,6 +802,49 @@ class MainActivity : Activity(), ObdConnection.Listener {
         }
     }
 
+    private fun callClaudeButton(): Button = Button(this).apply {
+        text = "📞 CLAUDE"
+        textSize = 22f
+        isAllCaps = false
+        setTextColor(Color.WHITE)
+        typeface = Typeface.DEFAULT_BOLD
+        maxLines = 1
+        val bevel = BevelDrawable(resources.displayMetrics.density, Look.AMBER)
+        background = bevel
+        stateListAnimator = null
+        minWidth = 0; minimumWidth = 0
+        setPadding(dp(4f), 0, dp(4f), 0)
+        if (Build.VERSION.SDK_INT >= 26) setAutoSizeTextTypeUniformWithConfiguration(12, 30, 1, TypedValue.COMPLEX_UNIT_SP)
+        setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> bevel.pressed = true
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> bevel.pressed = false
+            }
+            false
+        }
+        setOnClickListener { callClaude() }
+    }
+
+    /**
+     * Rings Claude: asks the Claude app to start listening straight away (its voice/assistant
+     * entry), and if it won't take that, just opens the app.
+     */
+    private fun callClaude() {
+        if (::rusty.isInitialized) rusty.stopForCall()
+        val tries = listOf(
+            Intent(Intent.ACTION_VOICE_COMMAND),
+            Intent(Intent.ACTION_ASSIST),
+            Intent("android.intent.action.VOICE_ASSIST"),
+        )
+        for (i in tries) {
+            try {
+                startActivity(i.setPackage(CLAUDE_PKG).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            } catch (_: Exception) {}
+        }
+        getClaudeApp()
+    }
+
     private fun setupMenu() {
         val auto = prefs.getBoolean(VoiceNoteService.KEY_AUTOSTART, true) && autoStartReady()
         AlertDialog.Builder(this)
@@ -1893,6 +1936,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
             setOnLongClickListener { resetTimer(); true }
         }
         driveText = tile(row4, "DRIVING TODAY")
+        // Big "ring Claude" button – fills the spare spot beside DRIVING TODAY so it's easy to hit.
+        row4.addView(callClaudeButton(), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+            setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
+        })
         timerStart = prefs.getLong("timerStart", 0L)
         timerBanked = prefs.getLong("timerBanked", 0L)
         // The phone may have restarted since; elapsedRealtime resets then, so drop a stale start.

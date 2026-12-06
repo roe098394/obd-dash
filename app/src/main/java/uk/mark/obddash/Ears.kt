@@ -27,7 +27,8 @@ import kotlin.math.abs
 /**
  * The companion's hearing. Listens for one thing Mark says and hands back the words.
  *
- * Two ways, picked automatically:
+ * Three ways, picked automatically:
+ *  0. OpenAI Whisper, if an OpenAI key is set. Best at road noise and accents, so it wins.
  *  1. ElevenLabs speech-to-text, if an ElevenLabs key is set. The phone listens itself, waits
  *     until he stops talking, then sends just that bit of audio off to be typed out. Works on
  *     the P30 Pro without Google.
@@ -52,7 +53,8 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
     @Volatile private var micOpen = false
     private var recognizer: SpeechRecognizer? = null
 
-    val usingCloud: Boolean get() = elevenKey().isNotEmpty()
+    val usingWhisper: Boolean get() = openaiKey().isNotEmpty()
+    val usingCloud: Boolean get() = usingWhisper || elevenKey().isNotEmpty()
 
     private val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     @Volatile private var scoUp = false
@@ -81,6 +83,14 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
     fun canHear(): Boolean = usingCloud || SpeechRecognizer.isRecognitionAvailable(context)
 
     private fun elevenKey() = prefs.getString(Voice.KEY_ELEVEN, "")?.trim() ?: ""
+    private fun openaiKey() = prefs.getString(KEY_OPENAI, "")?.trim() ?: ""
+
+    /** Which engine is doing the hearing, for the settings screen. */
+    fun engineName(): String = when {
+        usingWhisper -> "Whisper"
+        elevenKey().isNotEmpty() -> "ElevenLabs"
+        else -> "phone's own"
+    }
 
     /**
      * Listens once. [waitMs] is how long to wait for him to start talking before giving up
@@ -103,13 +113,13 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 else if (car) {
                     releaseCarMic()
                     busy = false
-                    l.onDone(null, "To hear you through the car radio's mic I need the ElevenLabs key (⚙ → ElevenLabs key).")
+                    l.onDone(null, "To hear you through the car radio's mic I need the Whisper (OpenAI) or ElevenLabs key.")
                 }
                 else if (SpeechRecognizer.isRecognitionAvailable(context)) listenPhone(mine, l)
                 else {
                     releaseCarMic()
                     busy = false
-                    l.onDone(null, "This phone has no speech recogniser. Add an ElevenLabs key in the companion's settings so it can hear you.")
+                    l.onDone(null, "This phone has no speech recogniser. Add a Whisper (OpenAI) key in the companion's settings so it can hear you.")
                 }
             }
         }, "carmic").start()
@@ -370,7 +380,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
 
     /** Types out a WhatsApp voice note (or any audio file) – [done] runs on the main thread. */
     fun transcribeFile(file: java.io.File, done: (String?, String?) -> Unit) {
-        if (!usingCloud) { done(null, "Needs the ElevenLabs key"); return }
+        if (!usingCloud) { done(null, "Needs the Whisper or ElevenLabs key"); return }
         Thread({
             val name = file.name.lowercase(java.util.Locale.UK)
             val mime = when {
@@ -380,13 +390,61 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 name.endsWith(".aac") -> "audio/aac"
                 else -> "application/octet-stream"
             }
-            val (text, err) = try { transcribe(file.readBytes(), file.name, mime) } catch (e: Exception) { null to "Couldn't read the voice note" }
+            val sendName = if (name.endsWith(".opus")) file.name.dropLast(5) + ".ogg" else file.name
+            val (text, err) = try { transcribe(file.readBytes(), sendName, mime) } catch (e: Exception) { null to "Couldn't read the voice note" }
             main.post { done(text, err) }
         }, "note-ears").start()
     }
 
+    /** Sends the clip off to be typed out – Whisper if there's an OpenAI key, else ElevenLabs. */
+    private fun transcribe(wav: ByteArray, fileName: String = "speech.wav", mime: String = "audio/wav"): Pair<String?, String?> =
+        if (usingWhisper) whisper(wav, fileName, mime) else eleven(wav, fileName, mime)
+
+    /** OpenAI Whisper. The prompt gives it the names and words he uses so it spells them right. */
+    private fun whisper(audio: ByteArray, fileName: String, mime: String): Pair<String?, String?> {
+        return try {
+            val boundary = "----c1dash" + System.currentTimeMillis()
+            val conn = (URL("https://api.openai.com/v1/audio/transcriptions").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer ${openaiKey()}")
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            }
+            val name = prefs.getString(Brain.KEY_NAME, "Rusty")?.trim()?.ifEmpty { "Rusty" } ?: "Rusty"
+            conn.outputStream.use { o ->
+                fun field(n: String, v: String) {
+                    o.write("--$boundary\r\nContent-Disposition: form-data; name=\"$n\"\r\n\r\n$v\r\n".toByteArray())
+                }
+                field("model", "whisper-1")
+                field("language", "en")
+                field("response_format", "json")
+                field("temperature", "0")
+                field("prompt", "Mark talking to $name, the mechanic in his Citroën C1, while driving around Newcastle " +
+                    "doing Uber Eats and Just Eat drops. Words like MOT, OBD, fuel, postcode, Greggs, McDonald's, KFC.")
+                o.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$fileName\"\r\nContent-Type: $mime\r\n\r\n".toByteArray())
+                o.write(audio)
+                o.write("\r\n--$boundary--\r\n".toByteArray())
+            }
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            conn.disconnect()
+            if (code == 401) return null to "Whisper says the OpenAI key is wrong"
+            if (code == 429) return null to "Whisper: OpenAI account out of credit or too busy (429)"
+            if (code !in 200..299) return null to "Whisper hearing error $code: ${body.take(100)}"
+            val text = JSONObject(body).optString("text").trim()
+            // Whisper sometimes "hears" these in near-silence; treat them as nothing.
+            val junk = text.lowercase(java.util.Locale.UK).trim(' ', '.', '!')
+            if (junk in setOf("you", "thank you", "thanks for watching", "bye", "")) null to null
+            else text to null
+        } catch (e: Exception) {
+            null to "Couldn't reach Whisper – is the hotspot on? (${e.javaClass.simpleName})"
+        }
+    }
+
     /** Sends the clip to ElevenLabs and gets the words back. */
-    private fun transcribe(wav: ByteArray, fileName: String = "speech.wav", mime: String = "audio/wav"): Pair<String?, String?> {
+    private fun eleven(wav: ByteArray, fileName: String, mime: String): Pair<String?, String?> {
         return try {
             val boundary = "----c1dash" + System.currentTimeMillis()
             val conn = (URL("https://api.elevenlabs.io/v1/speech-to-text").openConnection() as HttpURLConnection).apply {
@@ -422,6 +480,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
     companion object {
         private const val RATE = 16000
         const val KEY_MIC = "companionMic2"
+        const val KEY_OPENAI = "openaiKey"
         const val MIC_CAR = "car"
         const val MIC_PHONE = "phone"
     }

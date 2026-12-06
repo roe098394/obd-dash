@@ -96,6 +96,13 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
         if (state == State.LISTENING) { ears.stop(); setState(State.IDLE) }
     }
 
+    /** Lets go of the mic straight away so the Claude app can have it. */
+    fun stopForCall() {
+        ears.stop()
+        ears.releaseMic()
+        if (state == State.LISTENING) setState(State.IDLE)
+    }
+
     fun onDestroy() {
         if (VoiceNoteService.companion === noteHook) VoiceNoteService.companion = null
         try { act.unregisterReceiver(powerReceiver) } catch (_: Exception) {}
@@ -149,7 +156,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     /** Types out the note that just played and has Rusty pass comment on it. */
     private fun reactToNote(file: java.io.File, who: String) {
         if (!visible || !brain.hasKey || !prefs.getBoolean(KEY_NOTE_COMMENTS, true)) { afterReply(); return }
-        if (!ears.usingCloud) { afterReply(); return }   // needs ElevenLabs to hear what was said
+        if (!ears.usingCloud) { afterReply(); return }   // needs Whisper or ElevenLabs to hear what was said
         if (state != State.IDLE) { commentPending = false; return }
         setState(State.THINKING)
         view.status("🎤 $who")
@@ -234,7 +241,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
             return
         }
         if (!ears.canHear()) {
-            view.status("I can't hear without an ElevenLabs key – long-press me")
+            view.status("I can't hear without a Whisper or ElevenLabs key – long-press me")
             return
         }
         listeningHandsFree = handsFree
@@ -350,6 +357,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                 "How to wake him: $modeName",
                 "Claude key: " + if (brain.hasKey) "added ✓" else "NOT SET (tap to add)",
                 "ElevenLabs key (nice voice + hearing): " + if (voice.usingPaid) "added ✓" else "not set – using the phone's voice",
+                "Whisper key (OpenAI – best hearing): " + if (ears.usingWhisper) "added ✓" else "not set – hearing with ${ears.engineName()}",
                 "Voice: " + if (voice.usingPaid) voice.voiceName() else "phone's own voice",
                 "Microphone: " + if (ears.wantsCarMic()) "car radio (Bluetooth, opens a call)" else "phone (boosted)",
                 "Name: ${brain.name()}",
@@ -361,19 +369,20 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                     0 -> chooseMode()
                     1 -> keyDialog("Claude key", "From console.anthropic.com → API keys (starts sk-ant-)", Brain.KEY_CLAUDE)
                     2 -> keyDialog("ElevenLabs key", "From elevenlabs.io → Developers → API keys. Needs Text to Speech, Speech to Text and Voices (read) allowed.", Voice.KEY_ELEVEN)
-                    3 -> chooseVoice()
-                    4 -> {
+                    3 -> keyDialog("Whisper key (OpenAI)", "From platform.openai.com → API keys (starts sk-). Needs a bit of credit on the account – about 0.6p a minute of talking. Once it's in, Whisper does all his hearing.", Ears.KEY_OPENAI)
+                    4 -> chooseVoice()
+                    5 -> {
                         val car = !ears.wantsCarMic()
                         prefs.edit().putString(Ears.KEY_MIC, if (car) Ears.MIC_CAR else Ears.MIC_PHONE).apply()
                         view.status(if (car) "Listening through the car radio's mic" else "Listening through the phone's mic")
                     }
-                    5 -> textDialog("Companion's name", "Also his wake word", Brain.KEY_NAME, brain.name())
-                    6 -> {
+                    6 -> textDialog("Companion's name", "Also his wake word", Brain.KEY_NAME, brain.name())
+                    7 -> {
                         val on = !prefs.getBoolean(KEY_NOTE_COMMENTS, true)
                         prefs.edit().putBoolean(KEY_NOTE_COMMENTS, on).apply()
                         view.say(if (on) "I'll have my say on your voice notes." else "Fine, I'll keep my opinions to myself.")
                     }
-                    7 -> {
+                    8 -> {
                         val on = !prefs.getBoolean(Brain.KEY_SWEARING, true)
                         prefs.edit().putBoolean(Brain.KEY_SWEARING, on).apply()
                         view.say(if (on) "Gloves off, then." else "Clean mode. I'll mind me language.")
