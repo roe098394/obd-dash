@@ -35,6 +35,8 @@ class RustyView(context: Context) : FrameLayout(context) {
     private fun dp(v: Float) = (v * density).toInt()
 
     private val dial = FrameLayout(context)
+    /** Mark's Gemini-drawn bolted metal bezel, laid over the clip (transparent middle). */
+    private val bezel = android.widget.ImageView(context).apply { setImageResource(R.drawable.rusty_bezel) }
     private val video = TextureView(context)
     private val ring = View(context)
     private val shade = View(context)
@@ -63,6 +65,7 @@ class RustyView(context: Context) : FrameLayout(context) {
         dial.addView(shade, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(dial, LayoutParams(0, 0, Gravity.CENTER))
         addView(ring, LayoutParams(0, 0, Gravity.CENTER))
+        addView(bezel, LayoutParams(0, 0, Gravity.CENTER))
 
         bubble.apply {
             setTextColor(0xFF111111.toInt())
@@ -115,13 +118,16 @@ class RustyView(context: Context) : FrameLayout(context) {
         super.onSizeChanged(w, h, oldw, oldh)
         val size = minOf(w, h) - dp(4f)
         if (size <= 0) return
+        // The bezel's window is ~74% of its width; the clip sits just under its inner edge.
+        val inner = (size * 0.75f).toInt()
         post {
-            dial.layoutParams = LayoutParams(size, size, Gravity.CENTER)
-            ring.layoutParams = LayoutParams(size, size, Gravity.CENTER)
-            bubble.maxWidth = (size * 0.78f).toInt()
-            (bubble.layoutParams as LayoutParams).topMargin = (h - size) / 2 + (size * 0.10f).toInt()
-            (status.layoutParams as LayoutParams).bottomMargin = (h - size) / 2 + (size * 0.08f).toInt()
-            status.maxWidth = (size * 0.8f).toInt()
+            bezel.layoutParams = LayoutParams(size, size, Gravity.CENTER)
+            dial.layoutParams = LayoutParams(inner, inner, Gravity.CENTER)
+            ring.layoutParams = LayoutParams(inner + dp(6f), inner + dp(6f), Gravity.CENTER)
+            bubble.maxWidth = (size * 0.64f).toInt()
+            (bubble.layoutParams as LayoutParams).topMargin = (h - size) / 2 + (size * 0.17f).toInt()
+            (status.layoutParams as LayoutParams).bottomMargin = (h - size) / 2 + (size * 0.16f).toInt()
+            status.maxWidth = (size * 0.64f).toInt()
             requestLayout()
         }
     }
@@ -194,7 +200,7 @@ class RustyView(context: Context) : FrameLayout(context) {
         ring.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.TRANSPARENT)
-            setStroke(dp(if (color == null) 5f else 7f), color ?: 0xFF2A3446.toInt())
+            setStroke(dp(if (color == null) 0f else 8f), color ?: Color.TRANSPARENT)
         }
     }
 
