@@ -2,70 +2,56 @@ package uk.mark.obddash
 
 import android.content.Context
 import android.graphics.Color
-import android.graphics.Matrix
-import android.graphics.Outline
-import android.graphics.SurfaceTexture
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.media.MediaPlayer
-import android.net.Uri
+import android.graphics.ImageDecoder
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
-import android.view.Surface
-import android.view.TextureView
 import android.view.View
-import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
+import java.util.concurrent.Executors
 
 /**
- * Rusty on the dash: Mark's animated mechanic (clips made in Gemini) playing in a rounded panel
- * where the rev dial used to be, with a glowing ring for listening / warnings, a speech bubble for
- * what he says, and a small status line.
+ * Rusty on the dash: Mark's mechanic sitting on his workbench, cut out of a green-screen clip so
+ * he sits right in the garage background. Shown as transparent animated WebP clips, with a
+ * coloured glow on the floor under the bench (green listening, amber/red warnings), a speech
+ * bubble for what he says and a small status line.
  */
 class RustyView(context: Context) : FrameLayout(context) {
 
+    /** Clips not made yet fall back to the idle one. */
     enum class Clip(val res: Int) {
         IDLE(R.raw.rusty_idle),
-        LISTENING(R.raw.rusty_listening),
-        TALKING(R.raw.rusty_talking),
+        LISTENING(R.raw.rusty_idle),
+        TALKING(R.raw.rusty_idle),
     }
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = (v * density).toInt()
 
-    private val dial = FrameLayout(context)
-    /** Mark's Gemini-drawn bolted metal bezel, laid over the clip (transparent middle). */
-    private val bezel = android.widget.ImageView(context).apply { setImageResource(R.drawable.rusty_bezel) }
-    private val video = TextureView(context)
-    private val ring = View(context)
-    private val shade = View(context)
+    private val glow = View(context)
+    private val image = ImageView(context)
     private val bubble = TextView(context)
     private val status = TextView(context)
     private val main = Handler(Looper.getMainLooper())
-
-    private var player: MediaPlayer? = null
-    private var surface: Surface? = null
-    private var clip = Clip.IDLE
-    private var videoW = 854
-    private var videoH = 480
+    private val loader = Executors.newSingleThreadExecutor()
+    private val cache = HashMap<Int, Drawable>()
+    private var currentRes = 0
 
     init {
-        // A round dial, like the gauges: the clip plays inside a circle with a bezel ring.
-        dial.setBackgroundColor(0xFFFEFEFE.toInt())   // matches the clips' paper-white background
-        dial.outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                outline.setOval(0, 0, view.width, view.height)
-            }
-        }
-        dial.clipToOutline = true
-        dial.addView(video, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        shade.setBackgroundColor(Color.BLACK)
-        shade.alpha = 0f
-        dial.addView(shade, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(dial, LayoutParams(0, 0, Gravity.CENTER))
-        addView(ring, LayoutParams(0, 0, Gravity.CENTER))
-        addView(bezel, LayoutParams(0, 0, Gravity.CENTER))
+        clipChildren = false
+        glow.visibility = INVISIBLE
+        addView(glow, LayoutParams(0, 0, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+
+        image.scaleType = ImageView.ScaleType.FIT_END
+        addView(image, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         bubble.apply {
             setTextColor(0xFF111111.toInt())
@@ -75,11 +61,12 @@ class RustyView(context: Context) : FrameLayout(context) {
             background = GradientDrawable().apply {
                 setColor(0xF2F2F6FF.toInt())
                 cornerRadius = dp(16f).toFloat()
+                setStroke(dp(2f), 0xFF1A1A1A.toInt())
             }
             visibility = GONE
         }
         addView(bubble, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { setMargins(dp(12f), dp(10f), dp(12f), 0) })
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { setMargins(dp(12f), dp(6f), dp(12f), 0) })
 
         status.apply {
             setTextColor(Color.WHITE)
@@ -94,114 +81,66 @@ class RustyView(context: Context) : FrameLayout(context) {
             visibility = GONE
         }
         addView(status, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { setMargins(dp(8f), 0, dp(8f), dp(8f)) })
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { setMargins(dp(8f), 0, dp(8f), dp(4f)) })
 
-        setRing(null)
-
-        video.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                surface = Surface(st)
-                start(clip, force = true)
-            }
-            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = fit()
-            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                release()
-                surface?.release()
-                surface = null
-                return true
-            }
-            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
-        }
+        play(Clip.IDLE)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        val size = minOf(w, h) - dp(4f)
-        if (size <= 0) return
-        // The bezel's window is ~74% of its width; the clip sits just under its inner edge.
-        val inner = (size * 0.75f).toInt()
+        if (w <= 0 || h <= 0) return
         post {
-            bezel.layoutParams = LayoutParams(size, size, Gravity.CENTER)
-            dial.layoutParams = LayoutParams(inner, inner, Gravity.CENTER)
-            ring.layoutParams = LayoutParams(inner + dp(6f), inner + dp(6f), Gravity.CENTER)
-            bubble.maxWidth = (size * 0.64f).toInt()
-            (bubble.layoutParams as LayoutParams).topMargin = (h - size) / 2 + (size * 0.17f).toInt()
-            (status.layoutParams as LayoutParams).bottomMargin = (h - size) / 2 + (size * 0.16f).toInt()
-            status.maxWidth = (size * 0.64f).toInt()
+            // Glow sits on the floor under the bench: roughly the drawn width, a flat oval.
+            val shown = minOf(w.toFloat(), h * IMAGE_ASPECT)
+            val gw = (shown * 0.95f).toInt()
+            val gh = (h * 0.16f).toInt()
+            glow.layoutParams = LayoutParams(gw, gh, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                .apply { bottomMargin = -gh / 3 }
+            bubble.maxWidth = (w * 0.8f).toInt()
+            status.maxWidth = (w * 0.9f).toInt()
+            image.scaleType = ImageView.ScaleType.FIT_END
+            // FIT_END puts him bottom-right; centre him horizontally instead.
+            image.layoutParams = LayoutParams(shown.toInt(), LayoutParams.MATCH_PARENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
             requestLayout()
         }
     }
 
-    /** Switch to another clip (does nothing if it's already playing). */
+    /** Switch to another clip (does nothing if it's already showing). */
     fun play(c: Clip) {
-        if (c == clip && player != null) return
-        clip = c
-        start(c, force = false)
-    }
-
-    private fun start(c: Clip, force: Boolean) {
-        val s = surface ?: return
-        try {
-            var mp = player
-            if (mp == null) {
-                mp = MediaPlayer()
-                player = mp
-            } else {
-                mp.reset()
+        if (c.res == currentRes) return
+        currentRes = c.res
+        cache[c.res]?.let { show(it); return }
+        val res = c.res
+        loader.execute {
+            val d: Drawable? = try {
+                if (Build.VERSION.SDK_INT >= 28)
+                    ImageDecoder.decodeDrawable(ImageDecoder.createSource(resources, res))
+                else null
+            } catch (_: Exception) { null }
+            main.post {
+                if (d != null) cache[res] = d
+                if (currentRes == res && d != null) show(d)
             }
-            mp.setSurface(s)
-            mp.setVolume(0f, 0f)
-            mp.setOnVideoSizeChangedListener { _, w, h -> if (w > 0 && h > 0) { videoW = w; videoH = h; fit() } }
-            mp.setDataSource(context, Uri.parse("android.resource://${context.packageName}/${c.res}"))
-            mp.isLooping = c != Clip.LISTENING
-            mp.setOnCompletionListener { if (clip == Clip.LISTENING) { it.seekTo(LISTEN_LOOP_FROM); it.start() } }
-            mp.prepare()
-            mp.start()
-            main.removeCallbacks(listenLoop)
-            if (c == Clip.LISTENING) main.postDelayed(listenLoop, 300)
-        } catch (_: Exception) {
-            release()
         }
     }
 
-    /** Listening clip: hand goes up in the first second and down near the end – keep it at his ear. */
-    private val listenLoop = object : Runnable {
-        override fun run() {
-            val mp = player ?: return
-            if (clip != Clip.LISTENING) return
-            try { if (mp.currentPosition > LISTEN_LOOP_TO) mp.seekTo(LISTEN_LOOP_FROM) } catch (_: Exception) {}
-            main.postDelayed(this, 200)
-        }
+    private fun show(d: Drawable) {
+        (image.drawable as? Animatable)?.stop()
+        image.setImageDrawable(d)
+        if (d is Animatable) d.start()
     }
 
-    /** Fill the circle with the clip's full height, centred on Rusty (who sits left of centre). */
-    private fun fit() {
-        val vw = video.width.toFloat()
-        val vh = video.height.toFloat()
-        if (vw <= 0 || vh <= 0) return
-        val h = vh * ZOOM
-        val w = h * videoW / videoH
-        val m = Matrix()
-        // TextureView stretches the video to the view; rescale to the real shape, then move it so
-        // FOCUS_X of the picture lands in the middle of the dial.
-        m.setScale(w / vw, h / vh)
-        m.postTranslate(vw / 2f - FOCUS_X * w, vh / 2f - FOCUS_Y * h)
-        video.setTransform(m)
-    }
-
-    private fun release() {
-        main.removeCallbacks(listenLoop)
-        player?.let { try { it.release() } catch (_: Exception) {} }
-        player = null
-    }
-
-    /** Coloured glow round the panel (green listening, amber/red warnings), or none. */
+    /** Coloured glow on the floor under him (green listening, amber/red warnings), or none. */
     fun setRing(color: Int?) {
-        ring.background = GradientDrawable().apply {
+        if (color == null) { glow.visibility = INVISIBLE; return }
+        glow.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.TRANSPARENT)
-            setStroke(dp(if (color == null) 0f else 8f), color ?: Color.TRANSPARENT)
+            gradientType = GradientDrawable.RADIAL_GRADIENT
+            gradientRadius = maxOf(glow.width, dp(120f)) / 2f
+            colors = intArrayOf((color and 0x00FFFFFF) or 0xAA000000.toInt(), color and 0x00FFFFFF)
         }
+        glow.visibility = VISIBLE
     }
 
     /** What Rusty says, in a speech bubble for a few seconds (longer for longer lines). */
@@ -226,17 +165,14 @@ class RustyView(context: Context) : FrameLayout(context) {
 
     private val hideStatus = Runnable { status.visibility = GONE }
 
-    /** Darker after dark so the white scene doesn't glare at night. */
+    /** A bit darker after dark so he doesn't glare at night. */
     fun setNight(night: Boolean) {
-        shade.alpha = if (night) 0.45f else 0f
+        if (night) image.setColorFilter(PorterDuffColorFilter(0x55000000, PorterDuff.Mode.SRC_ATOP))
+        else image.clearColorFilter()
     }
 
     companion object {
-        private const val LISTEN_LOOP_FROM = 2500
-        /** Where Rusty is in the clips (fraction of width/height) and how far to zoom in. */
-        private const val FOCUS_X = 0.42f
-        private const val FOCUS_Y = 0.50f
-        private const val ZOOM = 0.80f
-        private const val LISTEN_LOOP_TO = 7200
+        /** Width / height of the Rusty clips. */
+        private const val IMAGE_ASPECT = 491f / 400f
     }
 }
