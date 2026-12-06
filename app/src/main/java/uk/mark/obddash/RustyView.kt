@@ -128,8 +128,16 @@ class RustyView(context: Context) : FrameLayout(context) {
     private fun show(d: Drawable) {
         (image.drawable as? Animatable)?.stop()
         image.setImageDrawable(d)
-        if (d is Animatable) d.start()
+        if (d is Animatable && !saver) d.start()
     }
+
+    /** Battery saver: Rusty stands still (animating him costs the phone real power). */
+    var saver = false
+        set(v) {
+            if (field == v) return
+            field = v
+            (image.drawable as? Animatable)?.let { if (v) it.stop() else it.start() }
+        }
 
     /** Coloured glow on the floor under him (green listening, amber/red warnings), or none. */
     fun setRing(color: Int?) {

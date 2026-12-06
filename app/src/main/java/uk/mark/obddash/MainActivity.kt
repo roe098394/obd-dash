@@ -306,7 +306,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             return
         }
         obd?.stop()
-        obd = ObdConnection(ad, addr, this) { isCharging() }.also { it.fastRevs = turboRevs(); it.start() }
+        obd = ObdConnection(ad, addr, this) { isCharging() }.also { it.fastRevs = turboRevs(); it.cycleMs = if (saverOn) 1000L else 500L; it.start() }
     }
 
     @SuppressLint("MissingPermission")
@@ -1505,6 +1505,36 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private fun refreshBattery() {
         if (!::batteryText.isInitialized) return
         registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { showBattery(it) }
+        checkSaver()
+    }
+
+    // ---------- Battery saver ----------
+    // On the car cable but still losing charge (meter amber) for ~30 s: Rusty stands still and
+    // the dongle is read once a second instead of twice. Back to normal once it's been gaining
+    // properly for ~30 s. Turbo still gets fast readings.
+
+    private var saverOn = false
+    private var losingTicks = 0
+    private var gainingTicks = 0
+
+    private fun checkSaver() {
+        val ma = if (Power.charging(this)) Power.currentMa(this) else null
+        when {
+            ma == null -> { losingTicks = 0; gainingTicks = 0 }
+            ma < -30 -> { losingTicks++; gainingTicks = 0 }
+            ma > 250 -> { gainingTicks++; losingTicks = 0 }
+            else -> { losingTicks = 0; gainingTicks = 0 }
+        }
+        if (!saverOn && losingTicks >= 3) setSaver(true)
+        else if (saverOn && (gainingTicks >= 3 || !Power.charging(this))) setSaver(false)
+    }
+
+    private fun setSaver(on: Boolean) {
+        saverOn = on
+        losingTicks = 0; gainingTicks = 0
+        if (::rustyView.isInitialized) rustyView.saver = on
+        obd?.cycleMs = if (on) 1000L else 500L
+        if (::statusText.isInitialized) statusText.text = if (on) "Battery saver on – charger can't keep up" else "Battery saver off – charging OK"
     }
 
     // ---------- Radio Bluetooth: this phone or the iPhone ----------

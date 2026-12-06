@@ -45,6 +45,8 @@ class ObdConnection(
     @Volatile private var wantClear = false
     /** Set while Turbo is on: revs go straight to the engine sound, read twice as often. */
     @Volatile var fastRevs: ((Int) -> Unit)? = null
+    /** Minimum time per reading cycle; the battery saver stretches it. */
+    @Volatile var cycleMs = 500L
     private var socket: BluetoothSocket? = null
     private var thread: Thread? = null
     private lateinit var inp: InputStream
@@ -262,7 +264,7 @@ class ObdConnection(
             // Battery: the dial's gone, so there's no need to hammer the dongle flat out. About
             // two readings a second is plenty; with Turbo on, go as fast as it answers.
             if (!fast) {
-                val rest = 500 - (System.currentTimeMillis() - cycleStart)
+                val rest = cycleMs - (System.currentTimeMillis() - cycleStart)
                 if (rest > 0) try { Thread.sleep(rest) } catch (_: InterruptedException) {}
             }
         }
