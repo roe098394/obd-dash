@@ -52,7 +52,7 @@ class RustyView(context: Context) : FrameLayout(context) {
 
     init {
         // A round dial, like the gauges: the clip plays inside a circle with a bezel ring.
-        dial.setBackgroundColor(0xFFF7F5F2.toInt())   // matches the clips' paper-white background
+        dial.setBackgroundColor(0xFFFEFEFE.toInt())   // matches the clips' paper-white background
         dial.outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
                 outline.setOval(0, 0, view.width, view.height)
@@ -234,9 +234,9 @@ class RustyView(context: Context) : FrameLayout(context) {
     companion object {
         private const val LISTEN_LOOP_FROM = 2500
         /** Where Rusty is in the clips (fraction of width/height) and how far to zoom in. */
-        private const val FOCUS_X = 0.44f
+        private const val FOCUS_X = 0.42f
         private const val FOCUS_Y = 0.50f
-        private const val ZOOM = 0.92f
+        private const val ZOOM = 0.80f
         private const val LISTEN_LOOP_TO = 7200
     }
 }
