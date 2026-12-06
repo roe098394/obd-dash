@@ -212,6 +212,7 @@ class ObdConnection(
         val r = Reading()
         var cycle = 0
         while (running) {
+            val cycleStart = System.currentTimeMillis()
             if (wantClear) {
                 wantClear = false
                 val resp = clean(cmd("04", 8000))
@@ -258,6 +259,12 @@ class ObdConnection(
             val copy = r.copy()
             post { listener.onReading(copy) }
             cycle++
+            // Battery: the dial's gone, so there's no need to hammer the dongle flat out. About
+            // two readings a second is plenty; with Turbo on, go as fast as it answers.
+            if (!fast) {
+                val rest = 500 - (System.currentTimeMillis() - cycleStart)
+                if (rest > 0) try { Thread.sleep(rest) } catch (_: InterruptedException) {}
+            }
         }
     }
 

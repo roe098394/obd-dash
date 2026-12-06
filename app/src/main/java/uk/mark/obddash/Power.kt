@@ -19,6 +19,15 @@ object Power {
         return if (level < 0 || scale <= 0) 100 else level * 100 / scale
     }
 
+    /**
+     * The car phone's own panel is broken (black with green flashes) and nobody looks at it – the
+     * radio mirrors the picture, which brightness doesn't touch. Turning the panel right down
+     * saves a lot on the P30's OLED, so the battery can actually gain on the car charger.
+     */
+    fun dimPanel(a: android.app.Activity) {
+        a.window.attributes = a.window.attributes.apply { screenBrightness = 0.01f }
+    }
+
     /** Hands-free listening is only worth the battery while charging and not nearly flat. */
     fun handsFreeOk(c: Context): Boolean = charging(c) && percent(c) >= 30
 }

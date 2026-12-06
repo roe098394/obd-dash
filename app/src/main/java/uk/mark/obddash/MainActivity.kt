@@ -154,6 +154,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             }
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+        Power.dimPanel(this)
         // Show the dash over the lock screen and switch the screen on, so it comes up in the car
         // without typing the phone's code. Other apps still need unlocking.
         if (Build.VERSION.SDK_INT >= 27) {
