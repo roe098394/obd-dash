@@ -15,7 +15,7 @@ Android dashboard for the 2007 Citroën C1, built for the Huawei P30 Pro mirrore
 - **📱 Car / 📱 iPhone** button (top-left, under the Wi-Fi button): hands the car radio's Bluetooth to the iPhone and back. The OBD dongle stays connected.
 - Phone battery percentage next to the clock (⚡ when charging).
 - **Screen off when the car is off**: about 20 seconds after the phone stops charging, the screen switches off (needs the C1 Dash USB pop-up helper switched on in Accessibility). The wait rides out the power blip while the engine cranks.
-- **Get Claude app** (Setup): the car phone has no Play Store, so this opens the Claude by Anthropic download page in the browser; tap the downloaded APK to install. Once installed it says **Open Claude app** instead.
+- **Get Claude app** (Setup): the car phone has no Play Store, so this opens the Claude by Anthropic APK download page (APKCombo, looked up by package name) in the browser; tap the downloaded APK to install. Once installed it says **Open Claude app** instead.
 - Landscape, full screen, keeps the screen awake, reconnects on its own.
 
 Every push to `main` builds an APK through GitHub Actions and publishes it as a release.

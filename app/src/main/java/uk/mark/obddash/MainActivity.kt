@@ -775,7 +775,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         packageManager.getLaunchIntentForPackage(CLAUDE_PKG)?.let {
             startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return
         }
-        statusText.text = "Opening the Claude download page – pick the newest version, then tap the APK to install"
+        statusText.text = "Opening the Claude download page – tap Download APK, then tap the file to install"
         try {
             startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(CLAUDE_DOWNLOAD))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -1860,7 +1860,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     companion object {
         const val KM_TO_MI = 0.621371
         const val CLAUDE_PKG = "com.anthropic.claude"
-        const val CLAUDE_DOWNLOAD = "https://www.apkmirror.com/apk/anthropic-pbc/claude-by-anthropic/"
+        const val CLAUDE_DOWNLOAD = "https://apkcombo.com/claude-by-anthropic/com.anthropic.claude/download/apk"
         /** Miles after the fuel light before the dash tells you to get fuel. Change this to move the warning. */
         const val FUEL_LIGHT_WARN_MILES = 25.0
         val BG = 0xFF0E1116.toInt()
