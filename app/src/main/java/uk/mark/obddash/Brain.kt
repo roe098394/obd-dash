@@ -91,7 +91,8 @@ class Brain(private val prefs: SharedPreferences) {
                 val text = if (code !in 200..299) conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "" else ""
                 val sb = StringBuilder()
                 var stopWhy = "?"
-                if (code in 200..299) {
+                var finished = false   // saw the end of the answer, so it wasn't cut off
+                if (code in 200..299) try {
                     var firstSent = false
                     conn.inputStream.bufferedReader().use { r ->
                         while (true) {
@@ -116,11 +117,37 @@ class Brain(private val prefs: SharedPreferences) {
                                 "error" -> throw java.io.IOException(
                                     j.optJSONObject("error")?.optString("message") ?: "stream error")
                             }
-                            if (j.optString("type") == "message_stop") break
+                            if (j.optString("type") == "message_stop") { finished = true; break }
                         }
                     }
+                } catch (e: java.io.IOException) {
+                    if (sb.isNotEmpty()) throw e   // half an answer: report it rather than guess
                 }
                 conn.disconnect()
+                if (code in 200..299 && !finished && sb.isEmpty()) {
+                    // The signal dropped mid-answer and nothing came through: ask again the old
+                    // way, the whole answer in one go. If that fails too, the catch below says so.
+                    body.put("stream", false)
+                    val c2 = (URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 15_000
+                        readTimeout = 45_000
+                        doOutput = true
+                        setRequestProperty("content-type", "application/json")
+                        setRequestProperty("x-api-key", k)
+                        setRequestProperty("anthropic-version", "2023-06-01")
+                    }
+                    c2.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                    if (c2.responseCode !in 200..299) { c2.disconnect(); throw java.io.IOException("retry ${c2.responseCode}") }
+                    val whole = JSONObject(c2.inputStream.bufferedReader().use { it.readText() })
+                    c2.disconnect()
+                    val content = whole.optJSONArray("content")
+                    for (i in 0 until (content?.length() ?: 0)) {
+                        val part = content!!.getJSONObject(i)
+                        if (part.optString("type") == "text") sb.append(part.optString("text"))
+                    }
+                    stopWhy = whole.optString("stop_reason", stopWhy)
+                }
                 if (code !in 200..299) {
                     val msg = try { JSONObject(text).getJSONObject("error").getString("message") } catch (_: Exception) { text.take(120) }
                     synchronized(history) { if (history.isNotEmpty()) history.removeAt(history.size - 1) }
@@ -147,7 +174,7 @@ class Brain(private val prefs: SharedPreferences) {
                 synchronized(history) {
                     if (history.isNotEmpty() && history.last().getString("role") == "user") history.removeAt(history.size - 1)
                 }
-                main.post { done(null, "Couldn't reach Claude – is the hotspot on? (${e.javaClass.simpleName})") }
+                main.post { done(null, "Signal's dropped – couldn't reach Claude. Is the hotspot on? (${e.javaClass.simpleName})") }
             }
         }
     }
