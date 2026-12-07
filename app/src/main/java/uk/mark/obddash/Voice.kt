@@ -29,6 +29,8 @@ class Voice(private val context: Context, private val prefs: SharedPreferences) 
     private var player: MediaPlayer? = null
     private var pendingDone: (() -> Unit)? = null
     @Volatile private var generation = 0
+    /** Changes whenever a new reply starts or speech is stopped. */
+    val replyId: Int get() = generation
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
@@ -59,39 +61,85 @@ class Voice(private val context: Context, private val prefs: SharedPreferences) 
      * so speak down that – the radio mutes media while it's in call mode.
      */
     fun say(text: String, throughCall: Boolean = false, done: () -> Unit) {
+        begin(throughCall, done)
+        if (text.isBlank()) { end(); return }
+        // First sentence on its own so he starts talking sooner; the rest is fetched meanwhile.
+        splitFirst(text).forEach { add(it) }
+        end()
+    }
+
+    // ---------- Speaking in pieces (the reply streams in a sentence at a time) ----------
+
+    private val fetcher = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val qParts = ArrayList<String>()
+    private val qFiles = ArrayList<File?>()
+    private val qReady = ArrayList<Boolean>()
+    private var qNext = 0
+    private var qClosed = false
+    private var qWaiting = false
+    private var qPhoneFrom = -1   // a paid clip failed: the phone's voice says the rest from here
+
+    /** Starts a new reply; [done] runs once all of it has been said. Main thread only. */
+    fun begin(throughCall: Boolean = false, done: () -> Unit) {
         stop()
         viaCall = throughCall
         pendingDone = done
-        val gen = ++generation
-        if (text.isBlank()) { finish(); return }
-        if (!usingPaid) { phoneSay(text); return }
-        // Fetch the first sentence on its own so he starts talking sooner, and get the rest
-        // ready while he's saying it.
-        val parts = splitFirst(text)
-        val files = arrayOfNulls<File>(parts.size)
-        val ready = BooleanArray(parts.size)
-        var waitingFor = 0
-        fun playPart(i: Int) {
-            if (gen != generation) return
-            if (i >= parts.size) { finish(); return }
-            if (!ready[i]) { waitingFor = i; return }
-            waitingFor = -1
-            val f = files[i]
-            if (f == null) { phoneSay(parts.drop(i).joinToString(" ")); return }
-            play(f) { playPart(i + 1) }
-        }
-        Thread({
-            for (i in parts.indices) {
-                if (gen != generation) return@Thread
-                val f = fetchPaid(parts[i], i)
-                main.post {
-                    if (gen != generation) return@post
-                    files[i] = f
-                    ready[i] = true
-                    if (waitingFor == i) playPart(i)
-                }
+        ++generation
+        qParts.clear(); qFiles.clear(); qReady.clear()
+        qNext = 0; qClosed = false; qWaiting = true; qPhoneFrom = -1
+    }
+
+    /** Adds the next bit of the reply; with a paid voice it's fetched straight away. */
+    fun add(text: String) {
+        val t = text.trim()
+        if (t.isEmpty() || qClosed) return
+        val i = qParts.size
+        qParts.add(t); qFiles.add(null); qReady.add(false)
+        if (!usingPaid || qPhoneFrom >= 0) return
+        val gen = generation
+        fetcher.execute {
+            if (gen != generation) return@execute
+            val f = fetchPaid(t, i % 4)
+            main.post {
+                if (gen != generation || i >= qReady.size) return@post
+                qFiles[i] = f
+                qReady[i] = true
+                if (qWaiting) playNext(gen)
             }
-        }, "voice").start()
+        }
+    }
+
+    /** No more is coming for this reply. */
+    fun end() {
+        if (qClosed) return
+        qClosed = true
+        if (!usingPaid) {
+            val all = qParts.joinToString(" ")
+            if (all.isBlank()) finish() else phoneSay(all)
+            return
+        }
+        if (qWaiting) playNext(generation)
+    }
+
+    private fun playNext(gen: Int) {
+        if (gen != generation) return
+        if (qPhoneFrom >= 0) {
+            qWaiting = true
+            if (qClosed) { qWaiting = false; phoneSay(qParts.drop(qPhoneFrom).joinToString(" ")) }
+            return
+        }
+        val i = qNext
+        if (i >= qParts.size) {
+            qWaiting = true
+            if (qClosed) { qWaiting = false; finish() }
+            return
+        }
+        if (!qReady[i]) { qWaiting = true; return }
+        qWaiting = false
+        val f = qFiles[i]
+        if (f == null) { qPhoneFrom = i; playNext(gen); return }
+        qNext = i + 1
+        play(f) { playNext(gen) }
     }
 
     /** First sentence, then the rest (if there is any worth splitting off). */
@@ -148,7 +196,7 @@ class Voice(private val context: Context, private val prefs: SharedPreferences) 
 
     /** Asks ElevenLabs to read the text out; returns the MP3 file or null on any problem. */
     private fun fetchPaid(text: String, part: Int = 0): File? = try {
-        val conn = (URL("https://api.elevenlabs.io/v1/text-to-speech/${voiceId()}?output_format=mp3_44100_128")
+        val conn = (URL("https://api.elevenlabs.io/v1/text-to-speech/${voiceId()}?output_format=mp3_22050_32")
             .openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 10_000

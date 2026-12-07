@@ -38,9 +38,21 @@ class Brain(private val prefs: SharedPreferences) {
     /** Why the last answer came back empty (e.g. "stop: max_tokens"), for the screen. */
     @Volatile var lastEmptyWhy = ""
 
-    fun ask(said: String, done: (reply: String?, error: String?) -> Unit) = ask(said, done, retry = true)
+    fun ask(said: String, onFirst: ((String) -> Unit)? = null, done: (reply: String?, error: String?) -> Unit) =
+        ask(said, onFirst, done, retry = true)
 
-    private fun ask(said: String, done: (reply: String?, error: String?) -> Unit, retry: Boolean) {
+    /**
+     * The first full sentence of what's come in so far, once it's clearly finished (there's text
+     * after it). Nothing with a tag in it, so earnings tags never get read out early.
+     */
+    private fun firstSentence(sofar: String): String? {
+        val t = sofar.trimStart()
+        val m = Regex("^(.{12,}?[.!?])\\s", RegexOption.DOT_MATCHES_ALL).find(t) ?: return null
+        val f = m.groupValues[1]
+        return if (f.contains('<')) null else f.trim()
+    }
+
+    private fun ask(said: String, onFirst: ((String) -> Unit)?, done: (reply: String?, error: String?) -> Unit, retry: Boolean) {
         val k = key()
         if (k.isEmpty()) { done(null, "No Claude key yet – add it in the companion's settings"); return }
         worker.execute {
@@ -58,6 +70,8 @@ class Brain(private val prefs: SharedPreferences) {
                     .put("max_tokens", 220)
                     .put("system", systemPrompt())
                     .put("messages", msgs)
+                    // Streamed, so he can start talking on the first sentence.
+                    .put("stream", true)
                 val conn = (URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 15_000
@@ -69,8 +83,38 @@ class Brain(private val prefs: SharedPreferences) {
                 }
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                 val code = conn.responseCode
-                val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                    ?.bufferedReader()?.use { it.readText() } ?: ""
+                val text = if (code !in 200..299) conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "" else ""
+                val sb = StringBuilder()
+                var stopWhy = "?"
+                if (code in 200..299) {
+                    var firstSent = false
+                    conn.inputStream.bufferedReader().use { r ->
+                        while (true) {
+                            val line = r.readLine() ?: break
+                            if (!line.startsWith("data:")) continue
+                            val j = try { JSONObject(line.substring(5).trim()) } catch (_: Exception) { continue }
+                            when (j.optString("type")) {
+                                "content_block_delta" -> {
+                                    val d = j.optJSONObject("delta")
+                                    if (d?.optString("type") == "text_delta") {
+                                        sb.append(d.optString("text"))
+                                        if (!firstSent && onFirst != null) {
+                                            firstSentence(sb.toString())?.let { f ->
+                                                firstSent = true
+                                                main.post { onFirst(f) }
+                                            }
+                                        }
+                                    }
+                                }
+                                "message_delta" -> j.optJSONObject("delta")?.optString("stop_reason")
+                                    ?.takeIf { it.isNotEmpty() && it != "null" }?.let { stopWhy = it }
+                                "error" -> throw java.io.IOException(
+                                    j.optJSONObject("error")?.optString("message") ?: "stream error")
+                            }
+                            if (j.optString("type") == "message_stop") break
+                        }
+                    }
+                }
                 conn.disconnect()
                 if (code !in 200..299) {
                     val msg = try { JSONObject(text).getJSONObject("error").getString("message") } catch (_: Exception) { text.take(120) }
@@ -78,21 +122,15 @@ class Brain(private val prefs: SharedPreferences) {
                     main.post { done(null, "Claude said no ($code): $msg") }
                     return@execute
                 }
-                val content = JSONObject(text).getJSONArray("content")
-                val sb = StringBuilder()
-                for (i in 0 until content.length()) {
-                    val part = content.getJSONObject(i)
-                    if (part.optString("type") == "text") sb.append(part.optString("text"))
-                }
                 val raw = sb.toString().trim()
                 val words = handleTags(raw)
                 if (words.isEmpty() && raw.isEmpty()) {
                     // Nothing came back: drop this go and ask once more before giving up.
-                    lastEmptyWhy = "stop: " + JSONObject(text).optString("stop_reason", "?")
+                    lastEmptyWhy = "stop: $stopWhy"
                     synchronized(history) {
                         if (history.isNotEmpty() && history.last().getString("role") == "user") history.removeAt(history.size - 1)
                     }
-                    if (retry) { ask(said, done, retry = false); return@execute }
+                    if (retry) { ask(said, onFirst, done, retry = false); return@execute }
                     main.post { done("", null) }
                     return@execute
                 }

@@ -77,8 +77,12 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
 
     // ---------- Lifecycle (called by the dash) ----------
 
+    /** Set while the Claude app has been rung, so Rusty doesn't grab the mic back. */
+    private var quietForCall = false
+
     fun onResume() {
         visible = true
+        quietForCall = false
         handler.removeCallbacks(tick)
         tick.run()
         VoiceNoteService.companion = noteHook
@@ -98,6 +102,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
 
     /** Lets go of the mic straight away so the Claude app can have it. */
     fun stopForCall() {
+        quietForCall = true   // no hands-free re-listening until the dash is back in front
         ears.stop()
         ears.releaseMic()
         if (state == State.LISTENING) setState(State.IDLE)
@@ -223,7 +228,8 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     }
 
     private fun startListening(handsFree: Boolean) {
-        if (!visible || state != State.IDLE) return
+        if (!visible || (handsFree && quietForCall) || state != State.IDLE) return
+        quietForCall = false   // a tap to talk means he wants Rusty again
         // Battery saver: hands-free listening only while charging (car on) and not nearly flat.
         if (handsFree && !Power.handsFreeOk(act)) {
             view.status("Battery saver – tap me to talk")
@@ -301,7 +307,36 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
 
     private fun think(said: String) {
         setState(State.THINKING)
-        brain.ask(said) { reply, error ->
+        var first: String? = null
+        var reply0 = -1
+        val onFirst: (String) -> Unit = { f ->
+            // The first sentence is in: start saying it while the rest is still coming.
+            if (state == State.THINKING) {
+                first = f
+                setState(State.TALKING)
+                view.say(f)
+                voice.begin(throughCall = ears.carMicActive) {
+                    ears.releaseMic()
+                    setState(State.IDLE)
+                    afterReply()
+                }
+                voice.add(f)
+                reply0 = voice.replyId
+            }
+        }
+        brain.ask(said, onFirst) { reply, error ->
+            val f = first
+            if (f != null) {
+                if (voice.replyId != reply0) return@ask   // he cut Rusty off meanwhile
+                // Already talking: add the rest (if anything) and let him finish.
+                if (error == null && reply != null) {
+                    view.say(reply)
+                    val at = reply.indexOf(f)
+                    if (at >= 0) voice.add(reply.substring(at + f.length))
+                } else if (error != null) view.status(error)
+                voice.end()
+                return@ask
+            }
             if (error != null) {
                 setState(State.IDLE)
                 view.status(error)

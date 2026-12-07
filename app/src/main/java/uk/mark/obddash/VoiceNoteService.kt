@@ -232,7 +232,8 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         list ?: return
         for (c in list) {
             val pkg = c.packageName ?: continue
-            if (pkg == packageName || pkg == MIRRORING_APP) continue
+            // Never pause Claude: its voice mode shows up as a 'player' and was being stopped.
+            if (pkg == packageName || pkg == MIRRORING_APP || pkg == CLAUDE_APP) continue
             val key = "$pkg|${c.sessionToken.hashCode()}"
             if (watchedPlayers.containsKey(key)) continue
             val cb = object : MediaController.Callback() {
@@ -491,6 +492,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         const val KEY_MUTED = "voiceMuted"
         const val KEY_AUTOSTART = "autoStart"
         private const val MIRRORING_APP = "com.sagetech.mirroringapp"
+        private const val CLAUDE_APP = "com.anthropic.claude"
         private val WHATSAPP = setOf("com.whatsapp", "com.whatsapp.w4b")
 
         fun hasAccess(ctx: Context): Boolean {
