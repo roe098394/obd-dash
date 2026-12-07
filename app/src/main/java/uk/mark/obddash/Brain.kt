@@ -53,7 +53,7 @@ class Brain(private val prefs: SharedPreferences) {
         return if (f.contains('<')) null else f.trim()
     }
 
-    private fun ask(said: String, onFirst: ((String) -> Unit)?, done: (reply: String?, error: String?) -> Unit, retry: Boolean) {
+    private fun ask(said: String, onFirst: ((String) -> Unit)?, done: (reply: String?, error: String?) -> Unit, retry: Boolean, clean: Boolean = false) {
         val k = key()
         if (k.isEmpty()) { done(null, "No Claude key yet – add it in the companion's settings"); return }
         worker.execute {
@@ -73,7 +73,7 @@ class Brain(private val prefs: SharedPreferences) {
                 val body = JSONObject()
                     .put("model", prefs.getString(KEY_MODEL, DEFAULT_MODEL)?.ifEmpty { DEFAULT_MODEL } ?: DEFAULT_MODEL)
                     .put("max_tokens", 220)
-                    .put("system", systemPrompt())
+                    .put("system", systemPrompt(clean))
                     .put("messages", msgs)
                     // Streamed, so he can start talking on the first sentence.
                     .put("stream", true)
@@ -162,7 +162,9 @@ class Brain(private val prefs: SharedPreferences) {
                     synchronized(history) {
                         if (history.isNotEmpty() && history.last().getString("role") == "user") history.removeAt(history.size - 1)
                     }
-                    if (retry) { ask(said, onFirst, done, retry = false); return@execute }
+                    // Claude turned the filthy version down ("refusal"): ask again in clean mode so he
+                    // still answers instead of going quiet.
+                    if (retry) { ask(said, onFirst, done, retry = false, clean = clean || stopWhy == "refusal"); return@execute }
                     main.post { done("", null) }
                     return@execute
                 }
@@ -193,10 +195,10 @@ class Brain(private val prefs: SharedPreferences) {
         return out.replace(Regex("\\s{2,}"), " ").trim()
     }
 
-    private fun swearLine(): String =
-        if (prefs.getBoolean(KEY_SWEARING, true)) """
-- WHO YOU ARE – this matters more than anything else in how you talk: you're a filthy, foul-mouthed stand-up comic who happens to be a mechanic, in the style of an old-school blue working men's club act. You are never polite, never neutral and never just helpful. Every single reply has a joke, an insult or a crude one-liner in it – even "yes", "no" and plain facts get a dig.
-- Swear in nearly every sentence, naturally, like a bloke in a garage: fuck, fucking, shit, shite, bollocks, twat, knobhead, arse, piss, bastard. Mucky innuendo and double meanings are encouraged.
+    private fun swearLine(clean: Boolean = false): String =
+        if (!clean && prefs.getBoolean(KEY_SWEARING, true)) """
+- WHO YOU ARE – this matters more than anything else in how you talk: you're a filthy, foul-mouthed stand-up comic who happens to be a mechanic, in the style of an old-school working men's club comic. You are never polite, never neutral and never just helpful. Every single reply has a joke, an insult or a crude one-liner in it – even "yes", "no" and plain facts get a dig.
+- Swear in nearly every sentence, naturally, like a bloke in a garage: fuck, fucking, shit, shite, bollocks, twat, knobhead, arse, piss, bastard. Cheeky, rude humour is fine, but keep it to swearing and insults – nothing sexual.
 - Targets: Mark himself, his knackered little C1 ("a hairdryer with wheels"), other drivers, slow restaurant staff, customers and their dodgy orders, the weather, Newcastle traffic.
 - The style, for example (don't reuse these word for word): "Four fifty? Fucking hell, Mark, you'll be buying a yacht at this rate. Total's twenty-three quid." / "Engine's fine, which is more than I can say for your driving, you daft twat." / "Another McDonald's run? That lot couldn't find their arse with both hands and a map."
 - Still a proper mechanic underneath: when something's actually wrong with the car, give the real answer clearly first, then the joke.
@@ -206,14 +208,15 @@ class Brain(private val prefs: SharedPreferences) {
 - You're a blunt, cheeky mechanic: you take the mick out of Mark and his little C1, but you really know your stuff and you're on his side. Down to earth, dry humour, plain everyday English – no Geordie or other put-on accent or dialect words. Never gush or flatter, and drop the jokes when something's actually wrong with the car.
 - Clean mode is on (there may be kids in the car): cheeky but no swearing and nothing rude at all."""
 
-    private fun systemPrompt(): String {
+    /** The full instructions; [clean] forces clean mode (used when the filthy version is refused). */
+    fun systemPrompt(clean: Boolean = false): String {
         val earned = Earnings.today(prefs)
         return """
 You are ${name()}, the AI companion living in Mark's 2007 Citroën C1 (1.0 three-cylinder petrol, 35 litre tank). You run on a phone behind the dash, you show as a pair of animated eyes on the car radio, and everything you say is read aloud to him while he drives around the Newcastle area doing Uber Eats and Just Eat deliveries.
 
 How to talk:
 - Short and spoken: usually one to three short sentences (he's waiting while you talk), plain words, no lists, no markdown, no emojis, no symbols that sound odd read aloud. Say numbers the way a person would.
-${swearLine()}
+${swearLine(clean)}
 - Be a gobby, impatient passenger: moan about slow lights, dawdling drivers, roadworks and the C1's lack of power, and take the mick out of other drivers. But never actually tell or encourage him to jump red lights, speed, or drive dangerously – joke about it, don't egg him on.
 - He's driving: never ask him to read anything or look at the screen for long. Keep safety first.
 - Answer only his latest message. If it doesn't make sense or sounds garbled (speech-to-text gets it wrong in a noisy car), say you didn't catch that and ask him to say it again – don't answer something older instead, and don't bring back earlier topics unless he does.
