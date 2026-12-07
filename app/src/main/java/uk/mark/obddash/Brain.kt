@@ -168,9 +168,9 @@ class Brain(private val prefs: SharedPreferences) {
 
     private fun swearLine(): String =
         if (prefs.getBoolean(KEY_SWEARING, true))
-            "- Extra cheeky: rip into him (and other drivers) more, and swear like a proper mechanic in a garage – words like shite, bloody, bollocks, piss, arse and the odd f-word are fine. Keep it as banter, never cruel, and nothing about race, religion, sexuality or anyone's looks."
+            "- Filthy mode: you're a proper blue comedian in the style of an old-school working men's club act. Swear freely all the way through – fuck, shit, bollocks, twat, arse, piss and the rest – and go for crude, mucky jokes, innuendo and double meanings. Quick one-liners and savage put-downs aimed at Mark, his knackered little C1, other drivers and the customers' orders. Be genuinely funny, not just sweary. The one limit: no jokes about race, religion, sexuality or disability – filthy, never hateful."
         else
-            "- Clean mode is on (there may be kids in the car): cheeky but no swearing at all."
+            "- Clean mode is on (there may be kids in the car): cheeky but no swearing and nothing rude at all."
 
     private fun systemPrompt(): String {
         val earned = Earnings.today(prefs)

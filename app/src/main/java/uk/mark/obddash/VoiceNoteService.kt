@@ -309,7 +309,24 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
 
     // ---------- playing ----------
 
+    /**
+     * Notes only play in the car: while the phone isn't charging (car off, Mark not there) they
+     * wait here in order, then all play once he's back and the radio has had time to connect.
+     * Returns false if the service is shutting down.
+     */
+    private fun waitForCar(): Boolean {
+        if (Power.charging(this)) return true
+        lastResult = "${timeNow()}  not charging – holding voice notes till the car's on"
+        while (!Power.charging(this)) {
+            try { Thread.sleep(3000) } catch (_: InterruptedException) { return false }
+        }
+        // Give the radio and its mirroring a moment to come up before the first note.
+        try { Thread.sleep(20_000) } catch (_: InterruptedException) { return false }
+        return true
+    }
+
     private fun handle(chat: String, sender: String, postedAt: Long) {
+        if (!waitForCar()) return
         // WhatsApp shows the notification before the file has downloaded, so wait for it.
         var file: File? = null
         val giveUp = System.currentTimeMillis() + 90_000
@@ -342,7 +359,8 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
     }
 
     private fun playFile(file: File, chat: String, sender: String) {
-        remember(file.absolutePath)
+        remember(file.absolutePath)   // first, so the folder watcher doesn't queue it twice
+        if (!waitForCar()) return
         // Wait until it has finished writing (size stops changing).
         var last = -1L
         for (i in 0 until 10) {
