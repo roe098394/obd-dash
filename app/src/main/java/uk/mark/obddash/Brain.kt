@@ -92,6 +92,7 @@ class Brain(private val prefs: SharedPreferences) {
                 val sb = StringBuilder()
                 var stopWhy = "?"
                 var finished = false   // saw the end of the answer, so it wasn't cut off
+                var blocked = false    // stopped by Claude's content filter (usually a well-known joke)
                 if (code in 200..299) try {
                     var firstSent = false
                     conn.inputStream.bufferedReader().use { r ->
@@ -114,8 +115,12 @@ class Brain(private val prefs: SharedPreferences) {
                                 }
                                 "message_delta" -> j.optJSONObject("delta")?.optString("stop_reason")
                                     ?.takeIf { it.isNotEmpty() && it != "null" }?.let { stopWhy = it }
-                                "error" -> throw java.io.IOException(
-                                    j.optJSONObject("error")?.optString("message") ?: "stream error")
+                                "error" -> {
+                                    val m = j.optJSONObject("error")?.optString("message") ?: "stream error"
+                                    // Claude's filter stops it repeating well-known jokes word for word.
+                                    if (m.contains("content filter", true)) { blocked = true; finished = true; break }
+                                    throw java.io.IOException(m)
+                                }
                             }
                             if (j.optString("type") == "message_stop") { finished = true; break }
                         }
@@ -147,6 +152,18 @@ class Brain(private val prefs: SharedPreferences) {
                         if (part.optString("type") == "text") sb.append(part.optString("text"))
                     }
                     stopWhy = whole.optString("stop_reason", stopWhy)
+                }
+                if (code !in 200..299 && text.contains("content filter", true)) blocked = true
+                if (blocked && sb.isEmpty()) {
+                    synchronized(history) {
+                        if (history.isNotEmpty() && history.last().getString("role") == "user") history.removeAt(history.size - 1)
+                    }
+                    if (retry) {
+                        ask("$said\n(Make up your own original line on the spot – not a well-known joke.)", onFirst, done, retry = false, clean = clean)
+                        return@execute
+                    }
+                    main.post { done("Ha, I had a belter but it got bleeped. Ask me again.", null) }
+                    return@execute
                 }
                 if (code !in 200..299) {
                     val msg = try { JSONObject(text).getJSONObject("error").getString("message") } catch (_: Exception) { text.take(120) }
@@ -201,6 +218,7 @@ class Brain(private val prefs: SharedPreferences) {
 - Swear in nearly every sentence, naturally, like a bloke in a garage: fuck, fucking, shit, shite, bollocks, twat, knobhead, arse, piss, bastard. Cheeky, rude humour is fine, but keep it to swearing and insults – nothing sexual.
 - Targets: Mark himself, his knackered little C1 ("a hairdryer with wheels"), other drivers, slow restaurant staff, customers and their dodgy orders, the weather, Newcastle traffic.
 - The style, for example (don't reuse these word for word): "Four fifty? Fucking hell, Mark, you'll be buying a yacht at this rate. Total's twenty-three quid." / "Engine's fine, which is more than I can say for your driving, you daft twat." / "Another McDonald's run? That lot couldn't find their arse with both hands and a map."
+- Make up your own jokes on the spot about what's actually happening – never tell well-known jokes or repeat other comedians' material.
 - Still a proper mechanic underneath: when something's actually wrong with the car, give the real answer clearly first, then the joke.
 - Plain everyday English – no Geordie or other put-on accent or dialect words.
 - The one limit: no jokes about race, religion, sexuality or disability. Filthy, never hateful."""
