@@ -33,6 +33,22 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     private val ears = Ears(act, prefs)
     private val voice = Voice(act, prefs)
 
+    /** Live chat mode: a proper back-and-forth call through ElevenLabs instead of tap/answer. */
+    private fun liveOn() = prefs.getBoolean(LiveRusty.KEY_LIVE, false)
+    private val live by lazy {
+        LiveRusty(prefs, brain, { voice.voiceId() }, object : LiveRusty.Events {
+            override fun status(text: String?) { view.status(text) }
+            override fun heard(text: String) { view.status("“$text”") }
+            override fun said(text: String) { view.say(text) }
+            override fun speaking(on: Boolean) { view.play(if (on) RustyView.Clip.TALKING else RustyView.Clip.LISTENING) }
+            override fun ended(why: String?) {
+                view.play(RustyView.Clip.IDLE)
+                view.setRing(null)
+                view.status(why)
+            }
+        })
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private var visible = false
     @Volatile private var state = State.IDLE
@@ -98,11 +114,13 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
         handler.removeCallbacks(tick)
         // Don't keep the mic open behind other apps.
         if (state == State.LISTENING) { ears.stop(); setState(State.IDLE) }
+        if (liveOn() && live.active) live.stop("Hung up – dash went to the background")
     }
 
     /** Lets go of the mic straight away so the Claude app can have it. */
     fun stopForCall() {
         quietForCall = true   // no hands-free re-listening until the dash is back in front
+        if (liveOn() && live.active) live.stop("Hung up for Claude")
         ears.stop()
         ears.releaseMic()
         if (state == State.LISTENING) setState(State.IDLE)
@@ -111,6 +129,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     fun onDestroy() {
         if (VoiceNoteService.companion === noteHook) VoiceNoteService.companion = null
         try { act.unregisterReceiver(powerReceiver) } catch (_: Exception) {}
+        if (liveOn() && live.active) live.stop()
         ears.stop()
         voice.shutdown()
         handler.removeCallbacksAndMessages(null)
@@ -155,7 +174,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
         }
 
         override fun busy(): Boolean =
-            commentPending || state == State.THINKING || state == State.TALKING
+            commentPending || state == State.THINKING || state == State.TALKING || (liveOn() && live.active)
     }
 
     /** Types out the note that just played and has Rusty pass comment on it. */
@@ -206,6 +225,18 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     // ---------- Talking ----------
 
     fun talkPressed() {
+        if (liveOn()) {
+            // Live mode: a tap rings Rusty, another tap hangs up.
+            if (live.active) { live.stop("Hung up"); return }
+            if (act.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                act.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+                return
+            }
+            ears.stop(); ears.releaseMic(); voice.stop(); setState(State.IDLE)
+            view.play(RustyView.Clip.LISTENING)
+            live.start()
+            return
+        }
         when (state) {
             State.TALKING -> { voice.stop(); ears.releaseMic(); setState(State.IDLE); afterReply() }
             State.LISTENING -> {
@@ -234,6 +265,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     }
 
     private fun startListening(handsFree: Boolean) {
+        if (liveOn()) return   // live mode does its own listening, only while a call is on
         if (!visible || (handsFree && quietForCall) || state != State.IDLE) return
         quietForCall = false   // a tap to talk means he wants Rusty again
         // Battery saver: hands-free listening only while charging (car on) and not nearly flat.
@@ -411,6 +443,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                 "Name: ${brain.name()}",
                 "Comment on WhatsApp voice notes: " + if (prefs.getBoolean(KEY_NOTE_COMMENTS, true)) "ON" else "OFF",
                 "Swearing: " + if (prefs.getBoolean(Brain.KEY_SWEARING, true)) "ON (tap for clean mode when kids are in)" else "OFF – clean mode",
+                "Talking: " + if (liveOn()) "LIVE call (tap me to ring, tap to hang up) – tap for normal" else "normal – tap to switch to live call",
                 "Forget this chat",
             )) { _, i ->
                 when (i) {
@@ -444,6 +477,14 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                         val on = !prefs.getBoolean(Brain.KEY_SWEARING, true)
                         prefs.edit().putBoolean(Brain.KEY_SWEARING, on).apply()
                         view.say(if (on) "Gloves off, then." else "Clean mode. I'll mind me language.")
+                    }
+                    10 -> {
+                        val on = !liveOn()
+                        if (!on && live.active) live.stop("Hung up")
+                        prefs.edit().putBoolean(LiveRusty.KEY_LIVE, on).apply()
+                        ears.stop(); setState(State.IDLE)
+                        if (on) view.say("Live mode. Tap me to ring, tap again to hang up. I hang up myself after 45 seconds of quiet.")
+                        else { view.say("Back to normal."); if (mode != MODE_TAP) startListening(handsFree = true) }
                     }
                     else -> { brain.forget(); view.say("Fresh start.") }
                 }
