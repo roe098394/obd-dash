@@ -108,8 +108,13 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
      * Listens once. [waitMs] is how long to wait for him to start talking before giving up
      * (short for the talk button, long for always-listening).
      */
-    fun listen(waitMs: Long, l: Listener) {
+    /** Tap-to-talk: he taps Rusty again to send, like finishing a WhatsApp voice note. */
+    fun finishNow() { sendNow = true }
+    @Volatile private var sendNow = false
+
+    fun listen(waitMs: Long, l: Listener, manual: Boolean = false) {
         if (busy) return
+        sendNow = false
         val mine = ++session
         busy = true
         lastReport = ""
@@ -121,7 +126,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
             if (mine != session) { releaseCarMic(); return@Thread }
             main.post {
                 if (mine != session) { releaseCarMic(); return@post }
-                if (usingCloud) listenCloud(mine, waitMs, l, car)
+                if (usingCloud) listenCloud(mine, waitMs, l, car, manual)
                 else if (car) {
                     releaseCarMic()
                     busy = false
@@ -254,7 +259,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
     // ---------- Own mic + ElevenLabs ----------
 
     @SuppressLint("MissingPermission")
-    private fun listenCloud(mine: Int, waitMs: Long, l: Listener, car: Boolean) {
+    private fun listenCloud(mine: Int, waitMs: Long, l: Listener, car: Boolean, manual: Boolean = false) {
         busy = true
         Thread({
             var rec: AudioRecord? = null
@@ -298,6 +303,11 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
 
                 val frame = ShortArray(rate / 50)          // 20 ms
                 val pcm = ByteArrayOutputStream()
+                val full = ByteArrayOutputStream()          // tap-to-talk: everything since the tap
+                // Hands-free gives up after 8 s (road noise can sound like talking); tap-to-talk
+                // runs until he taps again, up to 30 s.
+                val maxTalkMs = if (manual) 30_000 else 8_000
+                val endPauseMs = if (manual) 1500 else END_PAUSE_MS
                 val preRoll = ArrayDeque<ShortArray>()      // keep the start of the first word
                 var noise = 300.0                          // learned background level
                 var talking = false
@@ -319,6 +329,8 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                     for (i in 0 until n) sum += abs(frame[i].toInt())
                     val level = sum.toDouble() / n
                     if (level > peak) peak = level
+                    if (manual) writePcm(full, frame, n)
+                    if (sendNow && manual) break
                     if (!silencedChecked && Build.VERSION.SDK_INT >= 29) {
                         silencedChecked = true
                         try {
@@ -374,7 +386,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                         talkMs += 20
                         quietMs = if (loud) 0 else quietMs + 20
                         if (loud) { voiceMs += 20; lastLoudEnd = pcm.size() }
-                        if (quietMs >= END_PAUSE_MS || talkMs >= 20_000) break
+                        if (quietMs >= endPauseMs || talkMs >= maxTalkMs || (sendNow && manual)) break
                     }
                 }
                 try { rec!!.stop() } catch (_: Exception) {}
@@ -388,11 +400,12 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
 
                 if (mine != session) return@Thread
                 // Under half a second of actual voice is a bump, a click or the indicator: ignore it.
-                if (!talking || voiceMs < 500) { releaseCarMic(); busy = false; main.post { l.onDone(null, null) }; return@Thread }
+                val tapped = manual && sendNow && full.size() >= rate      // he tapped to send (0.5 s+ of audio)
+                if (!tapped && (!talking || voiceMs < 500)) { releaseCarMic(); busy = false; main.post { l.onDone(null, null) }; return@Thread }
 
                 // Only send his words: cut the quiet/road-noise tail after he stopped (keep 0.25 s).
-                val all = pcm.toByteArray()
-                val keep = minOf(all.size, lastLoudEnd + rate / 4 * 2)
+                val all = if (tapped) full.toByteArray() else pcm.toByteArray()
+                val keep = if (tapped) all.size else minOf(all.size, lastLoudEnd + rate / 4 * 2)
                 val (text, err) = transcribe(wav(all.copyOf(keep), rate))
                 if (mine != session) return@Thread
                 if (text == null) releaseCarMic()
@@ -486,6 +499,8 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
             }
             val name = prefs.getString(Brain.KEY_NAME, "Rusty")?.trim()?.ifEmpty { "Rusty" } ?: "Rusty"
+            val hint = "Mark talking to $name, the mechanic in his Citroën C1, while driving around Newcastle " +
+                "doing Uber Eats and Just Eat drops. Words like MOT, OBD, fuel, postcode, Greggs, McDonald's, KFC."
             conn.outputStream.use { o ->
                 fun field(n: String, v: String) {
                     o.write("--$boundary\r\nContent-Disposition: form-data; name=\"$n\"\r\n\r\n$v\r\n".toByteArray())
@@ -494,8 +509,7 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
                 field("language", "en")
                 field("response_format", "json")
                 if (model == "whisper-1") field("temperature", "0")
-                field("prompt", "Mark talking to $name, the mechanic in his Citroën C1, while driving around Newcastle " +
-                    "doing Uber Eats and Just Eat drops. Words like MOT, OBD, fuel, postcode, Greggs, McDonald's, KFC.")
+                field("prompt", hint)
                 o.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$fileName\"\r\nContent-Type: $mime\r\n\r\n".toByteArray())
                 o.write(audio)
                 o.write("\r\n--$boundary--\r\n".toByteArray())
@@ -507,6 +521,9 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
             if (code == 429) return null to "Whisper: OpenAI account out of credit or too busy (429)"
             if (code !in 200..299) return null to "Whisper hearing error $code: ${body.take(100)}"
             val text = JSONObject(body).optString("text").trim()
+            // Given silence or pure road noise, Whisper reads its hint text back
+            // ("Mark talking to Rusty, the mechanic in his Citroën C1…"). That's nothing heard.
+            if (echoesHint(text, hint)) { lastReport = "only road noise / no voice reached the mic"; return null to null }
             // Whisper sometimes "hears" these in near-silence; treat them as nothing.
             val junk = text.lowercase(java.util.Locale.UK).trim(' ', '.', '!')
             if (junk in setOf("you", "thank you", "thanks for watching", "bye", "")) null to null
@@ -514,6 +531,16 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
         } catch (e: Exception) {
             null to "Couldn't reach Whisper – is the hotspot on? (${e.javaClass.simpleName})"
         }
+    }
+
+    /** True if what came back is mostly Whisper's own hint text rather than anything he said. */
+    private fun echoesHint(text: String, hint: String): Boolean {
+        fun words(x: String) = x.lowercase(java.util.Locale.UK).replace(Regex("[^a-z0-9' ]"), " ")
+            .split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val t = words(text)
+        if (t.size < 3) return false
+        val h = words(hint).toSet()
+        return t.count { it in h } >= t.size * 0.7
     }
 
     /** Sends the clip to ElevenLabs and gets the words back. */

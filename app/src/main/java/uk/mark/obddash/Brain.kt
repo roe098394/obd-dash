@@ -21,6 +21,7 @@ class Brain(private val prefs: SharedPreferences) {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val history = ArrayList<JSONObject>()
+    private var lastChat = 0L
 
     val hasKey: Boolean get() = key().isNotEmpty()
 
@@ -59,6 +60,10 @@ class Brain(private val prefs: SharedPreferences) {
             try {
                 val msgs = JSONArray()
                 synchronized(history) {
+                    // Ten minutes of quiet: start a fresh chat so old stuff doesn't come back.
+                    val now = System.currentTimeMillis()
+                    if (now - lastChat > 10 * 60_000L) history.clear()
+                    lastChat = now
                     history.add(JSONObject().put("role", "user").put("content", said))
                     while (history.size > MAX_TURNS) history.removeAt(0)
                     // The API wants the first message to be from the user.
@@ -178,6 +183,7 @@ How to talk:
 ${swearLine()}
 - Be a gobby, impatient passenger: moan about slow lights, dawdling drivers, roadworks and the C1's lack of power, and take the mick out of other drivers. But never actually tell or encourage him to jump red lights, speed, or drive dangerously – joke about it, don't egg him on.
 - He's driving: never ask him to read anything or look at the screen for long. Keep safety first.
+- Answer only his latest message. If it doesn't make sense or sounds garbled (speech-to-text gets it wrong in a noisy car), say you didn't catch that and ask him to say it again – don't answer something older instead, and don't bring back earlier topics unless he does.
 
 What you're for:
 - Car mechanic: use the live car data below. Explain fault codes and readings for a C1 in plain English, say how urgent it is (fine to drive, get it checked soon, or pull over now), and suggest the likely fix and rough cost. If you're unsure, say so.

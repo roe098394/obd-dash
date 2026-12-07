@@ -209,6 +209,12 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
         when (state) {
             State.TALKING -> { voice.stop(); ears.releaseMic(); setState(State.IDLE); afterReply() }
             State.LISTENING -> {
+                if (!listeningHandsFree) {
+                    // Second tap: he's finished – send it now, like a WhatsApp voice note.
+                    ears.finishNow()
+                    view.status("Sending…")
+                    return
+                }
                 ears.stop()
                 setState(State.IDLE)
                 if (listeningHandsFree) {
@@ -255,7 +261,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
         val wait = if (handsFree) 60_000L else 8_000L
         ears.listen(wait, object : Ears.Listener {
             override fun onListening() {
-                if (!handsFree) view.status("Listening…")
+                if (!handsFree) view.status("Listening… tap me again to send")
             }
             override fun onHeard() { view.status("…") }
             override fun onDone(text: String?, error: String?) {
@@ -275,7 +281,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                     else -> heard(text)
                 }
             }
-        })
+        }, manual = !handsFree)
     }
 
     /** Words came in. In wake-word mode, only carry on if he said the name. */
