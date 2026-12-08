@@ -5,13 +5,13 @@
   "idleMins": 15,
   "fuelLitres": 5.2,
   "fuelCost": 7.9,
-  "fuelBought": 0,
+  "fuelBought": 10,
   "fuelPrice": 151.9,
   "workStart": "07:42",
   "workEnd": "14:42",
   "workMins": 420,
-  "tankLitres": 2,
+  "tankLitres": 8.6,
   "tankSize": 35,
-  "milesLeft": 21,
-  "updated": "2026-12-08T14:42:39+0000"
+  "milesLeft": 92,
+  "updated": "2026-12-08T14:42:42+0000"
 }
