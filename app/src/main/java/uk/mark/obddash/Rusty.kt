@@ -33,6 +33,16 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     private val ears = Ears(act, prefs)
     private val voice = Voice(act, prefs)
 
+    /** Set by the dash: true while its radio is playing, so Rusty keeps quiet. */
+    var radioPlaying: () -> Boolean = { false }
+
+    /** Radio just came on: stop hands-free listening so the music can't set him off. */
+    fun radioChanged(on: Boolean) {
+        if (on) {
+            if (state == State.LISTENING && listeningHandsFree) { ears.stop(); setState(State.IDLE) }
+        } else if (visible && state == State.IDLE && mode != MODE_TAP) startListening(handsFree = true)
+    }
+
     /** Live chat mode: a proper back-and-forth call through ElevenLabs instead of tap/answer. */
     private fun liveOn() = prefs.getBoolean(LiveRusty.KEY_LIVE, false)
     private val live by lazy {
@@ -179,7 +189,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
 
     /** Types out the note that just played and has Rusty pass comment on it. */
     private fun reactToNote(file: java.io.File, who: String) {
-        if (!visible || !brain.hasKey || !prefs.getBoolean(KEY_NOTE_COMMENTS, true)) { afterReply(); return }
+        if (!visible || !brain.hasKey || !prefs.getBoolean(KEY_NOTE_COMMENTS, true) || radioPlaying()) { afterReply(); return }
         if (!ears.usingCloud) { afterReply(); return }   // needs Whisper or ElevenLabs to hear what was said
         if (state != State.IDLE) { commentPending = false; return }
         setState(State.THINKING)
@@ -203,6 +213,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
      */
     fun announce(text: String, urgent: Boolean = false) {
         if (!visible) return
+        if (!urgent && radioPlaying()) return   // only safety stuff (cameras) talks over the radio
         when (state) {
             State.IDLE -> {}
             State.LISTENING -> if (urgent) { ears.stop(); ears.releaseMic() } else return
@@ -217,7 +228,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
 
     /** Has Claude pass one cheeky comment on what's happening on the road, if he's free. */
     fun quip(situation: String) {
-        if (!visible || !brain.hasKey || state != State.IDLE || commentPending) return
+        if (!visible || !brain.hasKey || state != State.IDLE || commentPending || radioPlaying()) return
         think("(Not me talking: $situation Give one short, cheeky comment about it, like a " +
             "passenger would. Don't ask me anything.)")
     }
@@ -266,6 +277,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
 
     private fun startListening(handsFree: Boolean) {
         if (liveOn()) return   // live mode does its own listening, only while a call is on
+        if (handsFree && radioPlaying()) return   // radio on: only a tap gets him listening
         if (!visible || (handsFree && quietForCall) || state != State.IDLE) return
         quietForCall = false   // a tap to talk means he wants Rusty again
         // Battery saver: hands-free listening only while charging (car on) and not nearly flat.

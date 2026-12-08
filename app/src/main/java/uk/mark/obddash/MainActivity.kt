@@ -866,6 +866,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 "Speed cameras & Rusty road comments: " + (if (roadAlertsOn()) "ON" else "OFF") +
                     (if (!Places.hasPermission(this)) " (location not allowed)" else ""),
                 "Cheapest fuel (Fuel Finder): " + if (FuelPrices.hasKey(prefs)) FuelPrices.status else "tap to set up",
+                "Fault codes (engine light)",
             )) { _, i ->
                 when (i) {
                     0 -> pickDevice()
@@ -893,6 +894,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                         }
                     }
                     13 -> fuelFinderSettings()
+                    14 -> { if (connected) obd?.requestCodes() else statusText.text = "Not connected to the car yet" }
                     11 -> if (!Power.canDimAll(this)) {
                         prefs.edit().putBoolean(Power.KEY_DIM_ALL, true).apply()
                         statusText.text = "Turn on \"Allow modifying system settings\" for C1 Dash, then come back"
@@ -1208,12 +1210,14 @@ class MainActivity : Activity(), ObdConnection.Listener {
             radio.stop()
             statusText.text = "Radio off"
             showRadio()
+            if (::rusty.isInitialized) rusty.radioChanged(false)
             return
         }
         if (radio.station == null) { radioPresets(); return }
         if (!wifiUp) statusText.text = "Radio needs the hotspot. Trying anyway…"
         radio.play { msg -> radioMessage(msg) }
         showRadio()
+        if (::rusty.isInitialized) rusty.radioChanged(true)
     }
 
     /** Radio news goes on the status line and, if it's a problem, a pop-up so it isn't lost. */
@@ -1913,6 +1917,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
         })
         rusty = Rusty(this, prefs, rustyView)
+        rusty.radioPlaying = { radio.playing }
         top.addView(tempGauge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
 
         val tiles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1993,13 +1998,6 @@ class MainActivity : Activity(), ObdConnection.Listener {
             maxLines = 1
             text = "Starting…"
         }
-        bar.addView(button("Faults") {
-            if (connected) {
-                obd?.requestCodes()
-            } else {
-                statusText.text = "Not connected to the car yet"
-            }
-        })
         bar.addView(button("Maps") { openMaps() })
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
@@ -2009,11 +2007,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
         turboButton = button("Turbo") { setTurbo(!engine.isOn) }
         bar.addView(turboButton)
         // Hand the car radio's Bluetooth to the iPhone and back (OBD stays connected).
+        // (The iPhone Bluetooth swap and the 💡 light were taken off the bar to make room for
+        // bigger buttons; Faults moved into Setup.)
         iphoneButton = button("") { iphonePressed() }
-        bar.addView(iphoneButton)
-        updateIphoneButton()
-        // Footwell light (turns the screen into a lamp).
-        bar.addView(button("💡") { startActivity(Intent(this, LightActivity::class.java)) })
         bar.addView(button("Setup") { setupMenu() })
         // Since the screen was made squarer for the car radio there isn't room for every button at
         // its natural width, so the buttons share whatever is left after the clock and countdown,
@@ -2027,10 +2023,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
             b.maxLines = 1
             b.setPadding(dp(4f), 0, dp(4f), dp(4f))
             if (Build.VERSION.SDK_INT >= 26) {
-                b.setAutoSizeTextTypeUniformWithConfiguration(9, 15, 1, TypedValue.COMPLEX_UNIT_SP)
+                b.setAutoSizeTextTypeUniformWithConfiguration(12, 22, 1, TypedValue.COMPLEX_UNIT_SP)
             }
         }
-        root.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52f)))
+        // Taller bar so the buttons are easy to hit while driving.
+        root.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(BAR_DP)))
 
         // Hotspot button sits in the top-left corner, over the empty corner of the rev dial.
         val frame = android.widget.FrameLayout(this)
@@ -2040,7 +2037,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         frame.addView(statusText, android.widget.FrameLayout.LayoutParams(
             android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
             android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START
-        ).apply { setMargins(dp(12f), 0, 0, dp(54f)) })
+        ).apply { setMargins(dp(12f), 0, 0, dp(BAR_DP + 2f)) })
         hotspotButton = button("") { hotspotPressed() }
         wifiIcon = WifiIconDrawable(resources.displayMetrics.density)
         hotspotButton.setCompoundDrawablesWithIntrinsicBounds(wifiIcon, null, null, null)
@@ -2141,6 +2138,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     companion object {
+        /** Height of the bottom button bar – big enough to hit while driving. */
+        const val BAR_DP = 80f
         const val KM_TO_MI = 0.621371
         const val KEY_ROAD_ALERTS = "roadAlerts"
         const val CLAUDE_PKG = "com.anthropic.claude"
