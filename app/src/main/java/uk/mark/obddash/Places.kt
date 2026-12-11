@@ -119,7 +119,7 @@ object Places {
     }
 
     /** Best speed we've got: the car's own reading, otherwise the GPS. */
-    private fun mphNow(): Int? =
+    fun mphNow(): Int? =
         CarState.speedKmh?.let { (it * 0.621371).roundToInt() }.takeIf { CarState.connected } ?: gpsMph
 
     private fun update(loc: Location) {

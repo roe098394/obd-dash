@@ -1435,6 +1435,160 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 VoiceNoteService.lastWhatsAppFrom else ""
             uiHandler.post { showPhoto(bmp, from) }
         } catch (_: Exception) {}
+        checkVideos()
+    }
+
+    // ---------- WhatsApp video pop-up ----------
+    // A new video shows as a still picture with a big play button. The button only works
+    // once the car has stopped (it's illegal to have video on a screen you can see while
+    // driving), and if you set off while it's playing it pauses and goes back to the still.
+
+    @Volatile private var newestVideo = -1L
+    private var videoPlayer: android.widget.VideoView? = null
+    private var videoStill: android.widget.ImageView? = null
+    private var videoButton: TextView? = null
+    private var videoFile: java.io.File? = null
+    private var videoPlaying = false
+
+    /** True only when we know the car is stopped (car or GPS speed of 2 mph or less). */
+    private fun carStopped(): Boolean = (Places.mphNow() ?: 99) <= 2
+
+    private val videoTick = object : Runnable {
+        override fun run() {
+            if (videoButton == null) return
+            val stopped = carStopped()
+            if (videoPlaying && !stopped) pauseVideo()
+            if (!videoPlaying) {
+                videoButton?.text = if (stopped) "\u25B6  Play" else "Stop to play"
+                videoButton?.alpha = if (stopped) 0.95f else 0.5f
+            }
+            uiHandler.postDelayed(this, 500)
+        }
+    }
+
+    private fun checkVideos() {
+        try {
+            val newest = VoiceNoteService.allReceivedVideos().maxByOrNull { it.lastModified() } ?: return
+            val t = newest.lastModified()
+            if (newestVideo < 0) { newestVideo = t; return }   // first look: don't show old videos
+            if (t <= newestVideo) return
+            newestVideo = t
+            if (System.currentTimeMillis() - t > 5 * 60_000) return
+            // Videos are big: wait until WhatsApp has finished writing it (up to about 30s).
+            var last = -1L
+            for (i in 0 until 60) {
+                val now = newest.length()
+                if (now == last) break
+                last = now
+                Thread.sleep(500)
+            }
+            val still = try {
+                android.media.MediaMetadataRetriever().run {
+                    try { setDataSource(newest.absolutePath); getFrameAtTime(0) } finally { release() }
+                }
+            } catch (_: Exception) { null }
+            val from = if (System.currentTimeMillis() - VoiceNoteService.lastWhatsAppTime < 5 * 60_000)
+                VoiceNoteService.lastWhatsAppFrom else ""
+            uiHandler.post { showVideo(newest, still, from) }
+        } catch (_: Exception) {}
+    }
+
+    private fun showVideo(file: java.io.File, still: android.graphics.Bitmap?, from: String) {
+        if (!::screenFrame.isInitialized) return
+        hidePhoto()
+        val match = android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+        val box = android.widget.FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(235, 0, 0, 0))
+            isClickable = true
+        }
+        val player = android.widget.VideoView(this).apply { visibility = android.view.View.INVISIBLE }
+        box.addView(player, android.widget.FrameLayout.LayoutParams(match, match, Gravity.CENTER))
+        val img = android.widget.ImageView(this).apply {
+            still?.let { setImageBitmap(it) }
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        }
+        box.addView(img, android.widget.FrameLayout.LayoutParams(match, match))
+        if (from.isNotEmpty()) {
+            box.addView(TextView(this).apply {
+                text = "Video from $from"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                typeface = Typeface.DEFAULT_BOLD
+                setShadowLayer(6f, 0f, 0f, Color.BLACK)
+                setBackgroundColor(Color.argb(120, 0, 0, 0))
+                setPadding(dp(14f), dp(6f), dp(14f), dp(6f))
+            }, android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12f) })
+        }
+        // Big play button in the middle. Only works when the car's stopped.
+        val play = TextView(this).apply {
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(20f).toFloat()
+                setColor(Color.argb(170, 30, 30, 30))
+                setStroke(dp(3f), Color.argb(200, 255, 255, 255))
+            }
+            setPadding(dp(28f), dp(18f), dp(28f), dp(18f))
+            setOnClickListener { if (carStopped()) playVideo() }
+        }
+        box.addView(play, android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        val close = TextView(this).apply {
+            text = "\u2715"
+            gravity = Gravity.CENTER
+            setTextColor(Color.argb(230, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(Color.argb(110, 60, 60, 60))
+                setStroke(dp(2f), Color.argb(150, 255, 255, 255))
+            }
+            alpha = 0.75f
+            setOnClickListener { hidePhoto() }
+        }
+        box.addView(close, android.widget.FrameLayout.LayoutParams(dp(96f), dp(96f), Gravity.TOP or Gravity.END)
+            .apply { setMargins(0, dp(12f), dp(12f), 0) })
+        screenFrame.addView(box, android.widget.FrameLayout.LayoutParams(match, match))
+        photoView = box
+        videoPlayer = player
+        videoStill = img
+        videoButton = play
+        videoFile = file
+        videoPlaying = false
+        player.setOnCompletionListener {
+            videoPlaying = false
+            uiHandler.removeCallbacks(photoHide)
+            uiHandler.postDelayed(photoHide, 5_000)
+        }
+        player.setOnErrorListener { _, _, _ -> videoPlaying = false; videoButton?.text = "Can't play this one"; true }
+        videoTick.run()
+        // Left waiting: close it after 5 minutes (gives time to pull over).
+        uiHandler.postDelayed(photoHide, 5 * 60_000)
+    }
+
+    private fun playVideo() {
+        val p = videoPlayer ?: return
+        val f = videoFile ?: return
+        uiHandler.removeCallbacks(photoHide)
+        if (p.tag != f.absolutePath) { p.setVideoPath(f.absolutePath); p.tag = f.absolutePath }
+        p.visibility = android.view.View.VISIBLE
+        videoStill?.visibility = android.view.View.INVISIBLE
+        videoButton?.visibility = android.view.View.GONE
+        videoPlaying = true
+        p.start()
+    }
+
+    /** Car's moving: pause and go back to the still picture. */
+    private fun pauseVideo() {
+        videoPlayer?.let { if (it.isPlaying) it.pause(); it.visibility = android.view.View.INVISIBLE }
+        videoStill?.visibility = android.view.View.VISIBLE
+        videoButton?.visibility = android.view.View.VISIBLE
+        videoPlaying = false
     }
 
     /** Decodes the picture at about screen size, so big photos don't run the phone out of memory. */
@@ -1516,6 +1670,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     private fun hidePhoto() {
         uiHandler.removeCallbacks(photoHide)
+        uiHandler.removeCallbacks(videoTick)
+        try { videoPlayer?.stopPlayback() } catch (_: Exception) {}
+        videoPlayer = null; videoStill = null; videoButton = null; videoFile = null; videoPlaying = false
         photoView?.let { screenFrame.removeView(it) }
         photoView = null
     }

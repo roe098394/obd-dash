@@ -616,6 +616,27 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
                 }
         }
 
+        private val VIDEO_EXT = listOf(".mp4", ".3gp", ".mkv", ".webm", ".mov")
+
+        /** Videos people have sent on WhatsApp (same rules as the pictures, Private folder included). */
+        @Suppress("DEPRECATION")
+        fun allReceivedVideos(): List<File> {
+            val root = Environment.getExternalStorageDirectory()
+            return listOf(
+                "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video",
+                "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Video",
+                "WhatsApp/Media/WhatsApp Video",
+                "WhatsApp Business/Media/WhatsApp Business Video",
+            ).map { File(root, it) }
+                .flatMap { listOf(it, File(it, "Private")) }
+                .filter { it.isDirectory }
+                .flatMap { dir ->
+                    (dir.listFiles() ?: emptyArray()).filter { f ->
+                        f.isFile && f.length() > 0 && VIDEO_EXT.any { f.name.lowercase(Locale.UK).endsWith(it) }
+                    }
+                }
+        }
+
         private fun timeNow(): String = java.text.SimpleDateFormat("HH:mm:ss", Locale.UK).format(java.util.Date())
 
         fun mutedChats(ctx: Context): Set<String> =
