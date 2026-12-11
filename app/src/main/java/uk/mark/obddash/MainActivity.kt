@@ -839,7 +839,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private var replyBtn: Button? = null
     private var replyBox: View? = null
     private val sendReplyNow = Runnable { sendPendingReply() }
-    private var pendingReply: Pair<VoiceNoteService.ReplyTarget, String>? = null   // group to text
+    private var pendingReply: Pair<ReplyTarget, String>? = null   // group to text
 
     private fun replyButton(): Button = Button(this).apply {
         text = "🎤 REPLY"

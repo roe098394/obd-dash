@@ -622,9 +622,6 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         }
 
         // ---------- replying from the dash ----------
-        /** A WhatsApp group chat the dash's REPLY button can answer. */
-        class ReplyTarget(val action: Notification.Action, val chat: String, val key: String, val time: Long)
-
         @Volatile private var lastGroup: ReplyTarget? = null
         private var instance: VoiceNoteService? = null
 
@@ -698,3 +695,6 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
                 .getStringSet(KEY_MUTED, emptySet()) ?: emptySet()
     }
 }
+
+/** A WhatsApp group chat the dash's REPLY button can answer. */
+class ReplyTarget(val action: Notification.Action, val chat: String, val key: String, val time: Long)
