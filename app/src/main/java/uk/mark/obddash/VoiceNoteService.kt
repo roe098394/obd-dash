@@ -605,6 +605,9 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
                 "WhatsApp/Media/WhatsApp Images",
                 "WhatsApp Business/Media/WhatsApp Business Images",
             ).map { File(root, it) }
+                // Chats with "Media visibility" turned off (often groups) save into a "Private"
+                // subfolder instead, so look in there too. "Sent" stays out on purpose.
+                .flatMap { listOf(it, File(it, "Private")) }
                 .filter { it.isDirectory }
                 .flatMap { dir ->
                     (dir.listFiles() ?: emptyArray()).filter { f ->
