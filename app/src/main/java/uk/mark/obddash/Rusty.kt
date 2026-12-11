@@ -271,8 +271,16 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     }
 
     /** Reads a line out in Rusty's voice (used to read back a WhatsApp reply). */
-    fun sayLine(text: String, then: () -> Unit = {}) {
-        if (state != State.IDLE) { then(); return }
+    fun sayLine(text: String, then: () -> Unit = {}) = sayLineWhenFree(text, then, System.currentTimeMillis() + 30_000)
+
+    /** If he's busy talking (or a voice note's playing), wait his turn rather than skipping it. */
+    private fun sayLineWhenFree(text: String, then: () -> Unit, giveUpAt: Long) {
+        val busy = state != State.IDLE || VoiceNoteService.playingNote
+        if (busy && System.currentTimeMillis() < giveUpAt) {
+            handler.postDelayed({ sayLineWhenFree(text, then, giveUpAt) }, 500)
+            return
+        }
+        if (busy) { then(); return }
         speak(text) { then() }
     }
 

@@ -838,7 +838,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     private var replyBtn: Button? = null
     private var replyBox: View? = null
-    private val sendReplyNow = Runnable { sendPendingReply() }
+    private val replyTimeout = Runnable { if (pendingReply != null) cancelReply("Reply not sent (nothing tapped)") }
     private var pendingReply: Pair<ReplyTarget, String>? = null   // group to text
 
     private fun replyButton(): Button = Button(this).apply {
@@ -869,8 +869,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
         if (!::rusty.isInitialized) return
         // Second tap while listening: finished talking, send it now.
         if (rusty.dictating) { rusty.finishDictation(); return }
-        // Tapped during the countdown: send straight away.
-        if (pendingReply != null) { uiHandler.removeCallbacks(sendReplyNow); sendPendingReply(); return }
+        // Waiting for SEND/CANCEL on screen: the REPLY button does nothing then.
+        if (pendingReply != null) return
         // Always the group chat (never a one-to-one), picked now so it can't change mid-reply.
         val target = VoiceNoteService.replyTarget()
         if (target == null) {
@@ -890,15 +890,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
             }
             pendingReply = target to text
             showReplyConfirm(chat, text)
-            // Read it back, then send a couple of seconds after unless cancelled.
-            rusty.sayLine("Sending to $chat: $text") {
-                if (pendingReply != null) {
-                    uiHandler.removeCallbacks(sendReplyNow)
-                    uiHandler.postDelayed(sendReplyNow, 2_500)
-                }
-            }
-            // In case the voice is off or fails, never wait for ever.
-            uiHandler.postDelayed(sendReplyNow, 20_000)
+            // Nothing sends by itself: he has to tap SEND. Rusty reads it back (waiting his
+            // turn if he's busy), and if nothing's tapped in 30 seconds it's binned, not sent.
+            rusty.sayLine("Reply to $chat: $text. Tap send or cancel.")
+            uiHandler.postDelayed(replyTimeout, 30_000)
         }
     }
 
@@ -913,7 +908,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             setPadding(dp(20f), dp(12f), dp(20f), dp(12f))
         }
         box.addView(TextView(this).apply {
-            this.text = "Sending to $chat:"
+            this.text = "Reply to $chat:"
             setTextColor(Color.argb(200, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             gravity = Gravity.CENTER
@@ -927,17 +922,22 @@ class MainActivity : Activity(), ObdConnection.Listener {
             maxLines = 4
             setPadding(0, dp(8f), 0, dp(16f))
         })
-        val cancel = Button(this).apply {
-            this.text = "✕  CANCEL"
+        fun bigButton(label: String, colour: Int, go: () -> Unit) = Button(this).apply {
+            this.text = label
             textSize = 30f
             isAllCaps = false
             setTextColor(Color.WHITE)
             typeface = Typeface.DEFAULT_BOLD
-            background = BevelDrawable(resources.displayMetrics.density, Look.RED)
+            background = BevelDrawable(resources.displayMetrics.density, colour)
             stateListAnimator = null
-            setOnClickListener { cancelReply() }
+            setOnClickListener { go() }
         }
-        box.addView(cancel, LinearLayout.LayoutParams(dp(320f), dp(110f)))
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        buttons.addView(bigButton("✕  CANCEL", Look.RED) { cancelReply() },
+            LinearLayout.LayoutParams(dp(280f), dp(110f)).apply { setMargins(dp(10f), 0, dp(10f), 0) })
+        buttons.addView(bigButton("✓  SEND", Look.GREEN) { sendPendingReply() },
+            LinearLayout.LayoutParams(dp(280f), dp(110f)).apply { setMargins(dp(10f), 0, dp(10f), 0) })
+        box.addView(buttons)
         screenFrame.addView(box, android.widget.FrameLayout.LayoutParams(
             android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.MATCH_PARENT))
         replyBox = box
@@ -948,16 +948,16 @@ class MainActivity : Activity(), ObdConnection.Listener {
         replyBox = null
     }
 
-    private fun cancelReply() {
-        uiHandler.removeCallbacks(sendReplyNow)
+    private fun cancelReply(why: String = "Reply cancelled") {
+        uiHandler.removeCallbacks(replyTimeout)
         pendingReply = null
         hideReplyConfirm()
-        statusText.text = "Reply cancelled"
+        statusText.text = why
         if (::rusty.isInitialized) rusty.doneWithReply()
     }
 
     private fun sendPendingReply() {
-        uiHandler.removeCallbacks(sendReplyNow)
+        uiHandler.removeCallbacks(replyTimeout)
         val (target, text) = pendingReply ?: return
         val chat = target.chat
         pendingReply = null
