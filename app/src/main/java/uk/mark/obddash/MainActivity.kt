@@ -839,7 +839,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private var replyBtn: Button? = null
     private var replyBox: View? = null
     private val sendReplyNow = Runnable { sendPendingReply() }
-    private var pendingReply: Pair<String, String>? = null   // chat to text
+    private var pendingReply: Pair<VoiceNoteService.ReplyTarget, String>? = null   // group to text
 
     private fun replyButton(): Button = Button(this).apply {
         text = "🎤 REPLY"
@@ -871,12 +871,14 @@ class MainActivity : Activity(), ObdConnection.Listener {
         if (rusty.dictating) { rusty.finishDictation(); return }
         // Tapped during the countdown: send straight away.
         if (pendingReply != null) { uiHandler.removeCallbacks(sendReplyNow); sendPendingReply(); return }
-        val chat = VoiceNoteService.replyChat
-        if (chat == null || !VoiceNoteService.canReply()) {
-            statusText.text = "No WhatsApp message to reply to (the notification's gone)"
-            rusty.sayLine("No WhatsApp message to reply to.")
+        // Always the group chat (never a one-to-one), picked now so it can't change mid-reply.
+        val target = VoiceNoteService.replyTarget()
+        if (target == null) {
+            statusText.text = "No group message to reply to (WhatsApp only allows it while the group's notification is up)"
+            rusty.sayLine("No group message to reply to.")
             return
         }
+        val chat = target.chat
         replyBtn?.text = "🎤 SEND"
         statusText.text = "Reply to $chat – say it now, tap SEND when done"
         rusty.dictate { text, error ->
@@ -886,7 +888,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 rusty.doneWithReply()
                 return@dictate
             }
-            pendingReply = chat to text
+            pendingReply = target to text
             showReplyConfirm(chat, text)
             // Read it back, then send a couple of seconds after unless cancelled.
             rusty.sayLine("Sending to $chat: $text") {
@@ -956,10 +958,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     private fun sendPendingReply() {
         uiHandler.removeCallbacks(sendReplyNow)
-        val (chat, text) = pendingReply ?: return
+        val (target, text) = pendingReply ?: return
+        val chat = target.chat
         pendingReply = null
         hideReplyConfirm()
-        val ok = VoiceNoteService.sendReply(this, text)
+        val ok = VoiceNoteService.sendReply(this, target, text)
         statusText.text = if (ok) "Sent to $chat" else "Couldn't send – the WhatsApp notification had gone"
         if (::rusty.isInitialized) rusty.sayLine(if (ok) "Sent." else "Couldn't send that, the notification had gone.") { rusty.doneWithReply() }
     }

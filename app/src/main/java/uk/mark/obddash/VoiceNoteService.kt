@@ -188,11 +188,8 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             lastWhatsAppTime = lastWaTime
             lastWhatsAppFrom = if (sender == chat) sender else "$sender in $chat"
             // Keep WhatsApp's own "Reply" button from this notification, for the dash's REPLY button.
-            n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }?.let {
-                replyAction = it
-                replyChat = chat
-                replyKey = sbn.key
-            }
+            // Only group chats: REPLY always answers the group, never a one-to-one message.
+            groupTarget(sbn)?.let { lastGroup = it }
         }
 
         if (!prefs.getBoolean(KEY_ON, true)) return
@@ -625,29 +622,50 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         }
 
         // ---------- replying from the dash ----------
-        @Volatile private var replyAction: Notification.Action? = null
-        @Volatile private var replyKey: String? = null
-        /** The chat the dash's REPLY button will answer (the last one that messaged). */
-        @Volatile var replyChat: String? = null; private set
+        /** A WhatsApp group chat the dash's REPLY button can answer. */
+        class ReplyTarget(val action: Notification.Action, val chat: String, val key: String, val time: Long)
+
+        @Volatile private var lastGroup: ReplyTarget? = null
         private var instance: VoiceNoteService? = null
 
-        /** True while WhatsApp's notification (and its Reply button) is still there to use. */
-        fun canReply(): Boolean {
-            val key = replyKey ?: return false
-            if (replyAction == null) return false
-            return try { instance?.activeNotifications?.any { it.key == key } ?: true } catch (_: Exception) { true }
+        /** The group-chat reply button on this notification, if it's a WhatsApp group message. */
+        private fun groupTarget(sbn: StatusBarNotification): ReplyTarget? {
+            if (sbn.packageName !in WHATSAPP) return null
+            val n = sbn.notification
+            if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+            val ex = n.extras
+            val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+            val convo = ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
+            // WhatsApp marks group chats, and their titles look like "Group: Sender".
+            val isGroup = ex.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false) ||
+                !convo.isNullOrBlank() || title.contains(":")
+            if (!isGroup) return null
+            val action = n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true } ?: return null
+            val name = (convo ?: title.substringBefore(":"))
+                .replace(Regex("\\s*\\(\\d+ messages?\\)"), "").trim().ifEmpty { "the group" }
+            return ReplyTarget(action, name, sbn.key, sbn.postTime)
         }
 
-        /** Sends [text] to [replyChat] through WhatsApp's own notification Reply button. */
-        fun sendReply(ctx: Context, text: String): Boolean {
-            val a = replyAction ?: return false
-            val inputs = a.remoteInputs ?: return false
+        /**
+         * The group chat to reply to: the newest WhatsApp group message still in the pull-down.
+         * Null if there isn't one (e.g. the group's been read, so WhatsApp cleared it).
+         */
+        fun replyTarget(): ReplyTarget? {
+            val active = try { instance?.activeNotifications } catch (_: Exception) { null }
+            if (active == null) return lastGroup
+            return active.mapNotNull { groupTarget(it) }.maxByOrNull { it.time }
+                ?: lastGroup?.takeIf { g -> active.any { it.key == g.key } }
+        }
+
+        /** Sends [text] to the group through WhatsApp's own notification Reply button. */
+        fun sendReply(ctx: Context, target: ReplyTarget, text: String): Boolean {
+            val inputs = target.action.remoteInputs ?: return false
             return try {
                 val intent = android.content.Intent()
                 val results = android.os.Bundle()
                 for (r in inputs) results.putCharSequence(r.resultKey, text)
                 android.app.RemoteInput.addResultsToIntent(inputs, intent, results)
-                a.actionIntent.send(ctx, 0, intent)
+                target.action.actionIntent.send(ctx, 0, intent)
                 true
             } catch (_: Exception) { false }
         }
