@@ -614,7 +614,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         CarState.faultCodes = codes
         prefs.edit().putStringSet("knownCodes", codes.toSet()).apply()
         if (fresh.isNotEmpty()) {
-            val spoken = fresh.joinToString(", ") { it.toCharArray().joinToString(" ") }
+            val spoken = fresh.joinToString(". ") { FaultCodes.spoken(it) }
             warn("codes", "New fault code: $spoken. Tap Faults for details", 0)
         }
     }
@@ -765,8 +765,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
         if (codes.isEmpty()) {
             b.setMessage("No fault codes stored. 👍")
         } else {
-            b.setMessage(codes.joinToString("\n") { "•  $it" } +
-                "\n\nLook a code up online with \"Citroen C1\" after it for what it means.")
+            b.setMessage(codes.joinToString("\n\n") { "•  " + FaultCodes.describe(it) } +
+                "\n\nStandard codes mean the same on any car. Ask Rusty for more detail.")
             b.setNeutralButton("Clear codes") { _, _ -> confirmClear() }
         }
         b.setPositiveButton("OK", null).show()
