@@ -72,12 +72,22 @@ class ObdConnection(
         thread?.interrupt()
     }
 
-    /** Sleeps for [ms] in small steps so stop() is quick. Returns false if stopped. */
+    /** Set by kick() to cut a wait short and try connecting straight away. */
+    @Volatile private var woken = false
+
+    /**
+     * Try connecting right now instead of waiting out the current pause. Called when the phone
+     * goes on charge (car started) and when Android sees the dongle connect.
+     */
+    fun kick() { woken = true }
+
+    /** Sleeps for [ms] in small steps so stop() and kick() are quick. Returns false if stopped. */
     private fun nap(ms: Long): Boolean {
         val end = System.currentTimeMillis() + ms
-        while (running && System.currentTimeMillis() < end) {
+        while (running && !woken && System.currentTimeMillis() < end) {
             try { Thread.sleep(250) } catch (_: InterruptedException) { return false }
         }
+        woken = false
         return running
     }
 
@@ -121,14 +131,10 @@ class ObdConnection(
                 val msg = e.message ?: e.javaClass.simpleName
                 closeSocket()
                 failures++
-                // Plugged in = in the car, so keep retrying quickly. A busy radio (e.g. music to a
-                // Bluetooth speaker) makes the odd attempt fail; waiting 30s after that was what
-                // made connecting feel so slow. Only ease off after a long run of failures.
-                val wait = when {
-                    failures < 10 -> 2_000L
-                    failures < 20 -> 8_000L
-                    else -> 20_000L
-                }
+                // Plugged in = in the car, so keep retrying quickly and never back right off.
+                // It used to ease off to 20s gaps after a run of failures, which felt like it had
+                // given up and meant connecting by hand. Now it's never more than 4s between tries.
+                val wait = if (failures < 15) 2_000L else 4_000L
                 post { listener.onStatus("Not connected – retrying in ${wait / 1000}s ($msg)", false) }
                 if (!nap(wait)) break
             }

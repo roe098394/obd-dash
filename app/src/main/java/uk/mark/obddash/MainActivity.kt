@@ -183,6 +183,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
             addAction(Intent.ACTION_POWER_DISCONNECTED)
             addAction(Intent.ACTION_POWER_CONNECTED)
         })
+        // Don't give up on the dongle: retry when Bluetooth comes on, and try straight away
+        // when Android sees the dongle connect.
+        registerReceiver(btReceiver, IntentFilter().apply {
+            addAction(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED)
+        })
         if (!Power.charging(this)) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         bat?.let { showBattery(it) }
 
@@ -284,6 +290,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         try { unregisterReceiver(installReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(batteryReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(unplugReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(btReceiver) } catch (_: Exception) {}
         netCallback?.let {
             try { (getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).unregisterNetworkCallback(it) } catch (_: Exception) {}
         }
@@ -1534,10 +1541,29 @@ class MainActivity : Activity(), ObdConnection.Listener {
     /** Last known charger state, so the radio only stops on an actual unplug. */
     private var wasPlugged: Boolean? = null
 
+    private val btReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                    val st = intent.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, -1)
+                    // Bluetooth was off when the dash opened, so it never started: start it now.
+                    if (st == android.bluetooth.BluetoothAdapter.STATE_ON) uiHandler.postDelayed({ startObd() }, 1500)
+                }
+                android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                    @Suppress("DEPRECATION")
+                    val dev = intent.getParcelableExtra<android.bluetooth.BluetoothDevice>(android.bluetooth.BluetoothDevice.EXTRA_DEVICE)
+                    if (dev != null && dev.address == prefs.getString("device", null)) obd?.kick()
+                }
+            }
+        }
+    }
+
     private val unplugReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_POWER_CONNECTED) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                // Car's just started: look for the dongle now, not after the paused wait.
+                obd?.kick()
                 return
             }
             // Battery saver: off charge (car off), let the screen go to sleep.
