@@ -204,7 +204,16 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         if (msgTime > 0 && !seenMessages.add("$chat|$msgTime")) return
         while (seenMessages.size > 200) seenMessages.remove(seenMessages.first())
         val postedAt = System.currentTimeMillis()
-        worker?.execute { handle(chat, sender, postedAt) }
+        queue { handle(chat, sender, postedAt) }
+    }
+
+    /** Runs a note job on the worker, counting it so the dash radio knows notes are still to come. */
+    private fun queue(job: () -> Unit) {
+        val w = worker ?: return
+        notesWaiting.incrementAndGet()
+        try {
+            w.execute { try { job() } finally { notesWaiting.decrementAndGet() } }
+        } catch (_: Exception) { notesWaiting.decrementAndGet() }
     }
 
     // ---------- music guard ----------
@@ -295,7 +304,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             val sender = lastWaSender
             if (chat in mutedChats(this)) return
             val path = newest.absolutePath
-            worker?.execute {
+            queue {
                 if (path !in played) playFile(File(path), chat, sender)
             }
         } catch (_: Exception) {}
@@ -366,6 +375,12 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
     private fun playFile(file: File, chat: String, sender: String) {
         remember(file.absolutePath)   // first, so the folder watcher doesn't queue it twice
         if (!waitForCar()) return
+        // From here on the dash radio stays paused, through Rusty's comment afterwards too.
+        noteActive = true
+        try { playFileNow(file, chat, sender) } finally { noteActive = false }
+    }
+
+    private fun playFileNow(file: File, chat: String, sender: String) {
         // Wait until it has finished writing (size stops changing).
         var last = -1L
         for (i in 0 until 10) {
@@ -573,6 +588,14 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
             }
             return sb.toString()
         }
+
+        /**
+         * True from just before a note plays until Rusty has been told it's over, so the dash
+         * radio can pause first (it waits a moment before playing, which gives it time).
+         */
+        @Volatile var noteActive = false
+        /** Voice-note jobs queued or waiting (for the download, or for the car to be on). */
+        val notesWaiting = java.util.concurrent.atomic.AtomicInteger(0)
 
         /** True while a voice note is playing, so Rusty doesn't start listening over it. */
         @Volatile var playingNote = false

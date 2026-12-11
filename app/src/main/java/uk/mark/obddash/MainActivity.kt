@@ -212,6 +212,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
         checkNewDay()
         showToday()
         if (prefs.getBoolean("turbo", false)) setTurbo(true)
+        // Radio was on when the car was switched off (or a note had it paused): bring it back.
+        if (prefs.getBoolean(KEY_RADIO_RESUME, false) && radio.station != null) holdRadio(5_000L)
+        uiHandler.post(radioGuard)
 
         // Keep the whole app running (dongle, warnings, beeps) when the phone locks or the dash is behind Maps.
         DashService.start(this)
@@ -281,6 +284,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         if (::fuel.isInitialized) fuel.save()
         tts?.shutdown()
         engine.stop()
+        uiHandler.removeCallbacks(radioGuard)
         radio.stop()
         clockHandler.removeCallbacks(clockTick)
         obd?.stop()
@@ -1348,6 +1352,14 @@ class MainActivity : Activity(), ObdConnection.Listener {
     // ---------- Radio ----------
 
     private fun radioPressed() {
+        if (radioHeld) {
+            // Paused for a voice note (or waiting to come back after the car started): a press
+            // means he wants it off, so don't bring it back.
+            releaseHold()
+            statusText.text = "Radio off – it won't come back after the voice note"
+            showRadio()
+            return
+        }
         if (radio.playing) {
             radio.stop()
             statusText.text = "Radio off"
@@ -1371,14 +1383,90 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     private fun showRadio() {
         if (!::radioButton.isInitialized) return
-        (radioButton.background as? BevelDrawable)?.indicator = if (radio.playing) Look.AMBER else Look.GREEN
+        (radioButton.background as? BevelDrawable)?.indicator = if (radio.playing || radioHeld) Look.AMBER else Look.GREEN
         // Show what the radio is doing on the button itself, as the status line is shared with the dongle.
         radioButton.text = when {
             radio.sounding -> "Radio ♪"
             radio.playing -> "Tuning…"
+            radioHeld -> "Radio ⏸"
             else -> "Radio"
         }
         radioButton.invalidate()
+    }
+
+    // ---------- Radio pauses for voice notes ----------
+    // When a WhatsApp voice note is about to play, the radio goes off. It stays off through
+    // any other notes queued behind it and Rusty's comment, then comes back on the same station.
+    // The same "held" state brings the radio back when the car's started again after being
+    // switched off with the radio on (after any voice notes that came in while he was away).
+
+    /** True while the radio is off only for now and should come back by itself. */
+    private var radioHeld = false
+    /** Don't bring it back before this (gives held notes and the hotspot a chance to start). */
+    private var holdUntil = 0L
+    /** When everything first went quiet, so it doesn't come back in a gap between two notes. */
+    private var quietSince = 0L
+
+    private fun holdRadio(minMs: Long) {
+        radioHeld = true
+        holdUntil = maxOf(holdUntil, System.currentTimeMillis() + minMs)
+        quietSince = 0L
+        prefs.edit().putBoolean(KEY_RADIO_RESUME, true).apply()
+        showRadio()
+    }
+
+    private fun releaseHold() {
+        radioHeld = false
+        quietSince = 0L
+        prefs.edit().putBoolean(KEY_RADIO_RESUME, false).apply()
+    }
+
+    private val radioGuard = object : Runnable {
+        override fun run() {
+            try { checkRadioForNotes() } catch (_: Exception) {}
+            uiHandler.postDelayed(this, 400)
+        }
+    }
+
+    private fun checkRadioForNotes() {
+        if (VoiceNoteService.noteActive) {
+            quietSince = 0L
+            if (radio.playing) {
+                radio.stop()
+                holdRadio(0L)
+                statusText.text = "Radio paused for a voice note"
+                showRadio()
+            }
+            return
+        }
+        if (!radioHeld) return
+        // He's put the radio on himself (e.g. picked a preset): nothing left to bring back.
+        if (radio.playing) { releaseHold(); return }
+        val now = System.currentTimeMillis()
+        val rustyBusy = VoiceNoteService.companion?.busy() == true
+        val stillGoing = rustyBusy || VoiceNoteService.notesWaiting.get() > 0 || now < holdUntil ||
+            !Power.charging(this)
+        if (stillGoing) { quietSince = 0L; return }
+        // Car just started: give the iPhone hotspot up to a minute to join before tuning in.
+        if (!wifiUp && now < holdUntil + 60_000) return
+        if (quietSince == 0L) { quietSince = now; return }
+        if (now - quietSince < 2_500) return
+        releaseHold()
+        if (radio.station == null) { showRadio(); return }
+        radio.play { msg -> radioMessage(msg) }
+        showRadio()
+        if (::rusty.isInitialized) rusty.radioChanged(true)
+    }
+
+    /** Car switched off: remember whether the radio was on, so it comes back next time. */
+    private fun radioCarOff() {
+        val wasOn = radio.playing || radioHeld
+        if (radio.playing) radio.stop()
+        radioHeld = false
+        quietSince = 0L
+        prefs.edit().putBoolean(KEY_RADIO_RESUME, wasOn).apply()
+        if (wasOn) statusText.text = "Charger off – radio stopped (it'll come back on when the car's on)"
+        showRadio()
     }
 
     /** Type a station name, pick from what's found, and it's saved for the Radio button. */
@@ -1821,11 +1909,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             val plugged = intent.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, -1)
             if (plugged < 0) return
             val nowPlugged = plugged != 0
-            if (wasPlugged == true && !nowPlugged && radio.playing) {
-                radio.stop()
-                statusText.text = "Charger off – radio stopped"
-                showRadio()
-            }
+            if (wasPlugged == true && !nowPlugged && (radio.playing || radioHeld)) radioCarOff()
             wasPlugged = nowPlugged
         }
     }
@@ -1856,16 +1940,17 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 // Car's just started: look for the dongle now, not after the paused wait.
                 obd?.kick()
+                // Radio was on when he left: bring it back once any waiting voice notes have
+                // played (they hold for 20 s after the car starts, so wait at least that long).
+                if (prefs.getBoolean(KEY_RADIO_RESUME, false) && radio.station != null && !radio.playing) {
+                    holdRadio(if (VoiceNoteService.notesWaiting.get() > 0) 22_000L else 5_000L)
+                }
                 return
             }
             // Battery saver: off charge (car off), let the screen go to sleep.
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             wasPlugged = false
-            if (radio.playing) {
-                radio.stop()
-                statusText.text = "Charger off – radio stopped"
-                showRadio()
-            }
+            if (radio.playing || radioHeld) radioCarOff()
         }
     }
 
@@ -2460,6 +2545,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     companion object {
+        private const val KEY_RADIO_RESUME = "radioResume"
         /** Height of the bottom button bar – big enough to hit while driving. */
         const val BAR_DP = 80f
         const val KM_TO_MI = 0.621371
