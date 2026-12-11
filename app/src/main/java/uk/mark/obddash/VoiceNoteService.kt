@@ -47,6 +47,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
     override fun onListenerConnected() {
         super.onListenerConnected()
         running = true
+        instance = this
         worker = Executors.newSingleThreadExecutor()
         played.addAll(prefs.getStringSet(KEY_PLAYED, emptySet()) ?: emptySet())
         tts = TextToSpeech(this, this)
@@ -124,6 +125,7 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         shutdown()
         super.onDestroy()
     }
@@ -185,6 +187,12 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
         if (!summary) {
             lastWhatsAppTime = lastWaTime
             lastWhatsAppFrom = if (sender == chat) sender else "$sender in $chat"
+            // Keep WhatsApp's own "Reply" button from this notification, for the dash's REPLY button.
+            n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }?.let {
+                replyAction = it
+                replyChat = chat
+                replyKey = sbn.key
+            }
         }
 
         if (!prefs.getBoolean(KEY_ON, true)) return
@@ -614,6 +622,34 @@ class VoiceNoteService : NotificationListenerService(), TextToSpeech.OnInitListe
                         f.isFile && f.length() > 0 && IMAGE_EXT.any { f.name.lowercase(Locale.UK).endsWith(it) }
                     }
                 }
+        }
+
+        // ---------- replying from the dash ----------
+        @Volatile private var replyAction: Notification.Action? = null
+        @Volatile private var replyKey: String? = null
+        /** The chat the dash's REPLY button will answer (the last one that messaged). */
+        @Volatile var replyChat: String? = null; private set
+        private var instance: VoiceNoteService? = null
+
+        /** True while WhatsApp's notification (and its Reply button) is still there to use. */
+        fun canReply(): Boolean {
+            val key = replyKey ?: return false
+            if (replyAction == null) return false
+            return try { instance?.activeNotifications?.any { it.key == key } ?: true } catch (_: Exception) { true }
+        }
+
+        /** Sends [text] to [replyChat] through WhatsApp's own notification Reply button. */
+        fun sendReply(ctx: Context, text: String): Boolean {
+            val a = replyAction ?: return false
+            val inputs = a.remoteInputs ?: return false
+            return try {
+                val intent = android.content.Intent()
+                val results = android.os.Bundle()
+                for (r in inputs) results.putCharSequence(r.resultKey, text)
+                android.app.RemoteInput.addResultsToIntent(inputs, intent, results)
+                a.actionIntent.send(ctx, 0, intent)
+                true
+            } catch (_: Exception) { false }
         }
 
         private val VIDEO_EXT = listOf(".mp4", ".3gp", ".mkv", ".webm", ".mov")

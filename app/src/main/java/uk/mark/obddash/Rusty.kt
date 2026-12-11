@@ -223,6 +223,62 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
         speak(text) { afterReply() }
     }
 
+    // ---------- WhatsApp reply (the dash's REPLY button) ----------
+
+    @Volatile var dictating = false; private set
+
+    /**
+     * Listens for a WhatsApp reply using Rusty's mic and speech engine, then hands back the words
+     * (or null and an error). A second tap of REPLY calls [finishDictation] to send it straight away.
+     */
+    fun dictate(done: (String?, String?) -> Unit) {
+        if (dictating) return
+        if (live.active) live.stop("Hung up for a WhatsApp reply")
+        ears.stop(); voice.stop(); ears.releaseMic()
+        if (act.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            act.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            done(null, "Allow the microphone, then tap REPLY again")
+            return
+        }
+        if (!ears.canHear()) { done(null, "I can't hear without a Whisper or ElevenLabs key – long-press Rusty"); return }
+        dictating = true
+        listeningHandsFree = false
+        setState(State.LISTENING)
+        view.status("Say your reply… tap REPLY again to send")
+        ears.listen(12_000L, object : Ears.Listener {
+            override fun onListening() {}
+            override fun onHeard() { view.status("…") }
+            override fun onDone(text: String?, error: String?) {
+                if (!dictating) return
+                dictating = false
+                ears.releaseMic()
+                setState(State.IDLE)
+                view.status(null)
+                done(text?.trim()?.takeIf { it.isNotEmpty() }, error ?: if (text.isNullOrBlank()) "Didn't catch that" else null)
+            }
+        }, manual = true)
+    }
+
+    fun finishDictation() { if (dictating) ears.finishNow() }
+
+    fun cancelDictation() {
+        if (!dictating) return
+        dictating = false
+        ears.stop(); ears.releaseMic()
+        setState(State.IDLE)
+        view.status(null)
+        afterReply()
+    }
+
+    /** Reads a line out in Rusty's voice (used to read back a WhatsApp reply). */
+    fun sayLine(text: String, then: () -> Unit = {}) {
+        if (state != State.IDLE) { then(); return }
+        speak(text) { then() }
+    }
+
+    /** Back to normal (hands-free listening etc.) after a reply's been sent or cancelled. */
+    fun doneWithReply() = afterReply()
+
     /** Free to say something unprompted (on screen and not mid-chat). */
     fun isFree() = visible && state == State.IDLE && !commentPending
 

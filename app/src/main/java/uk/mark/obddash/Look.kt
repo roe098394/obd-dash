@@ -17,6 +17,7 @@ object Look {
     val TEXT_LABEL = 0xFFC9D1DB.toInt()
     val GREEN = 0xFF4CD964.toInt()
     val AMBER = 0xFFFFB020.toInt()
+    val RED = 0xFFFF3B3B.toInt()
     val OFF = 0xFF59616C.toInt()
 }
 

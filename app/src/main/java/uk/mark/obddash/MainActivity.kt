@@ -832,6 +832,138 @@ class MainActivity : Activity(), ObdConnection.Listener {
         setOnClickListener { callClaude() }
     }
 
+    // ---------- WhatsApp reply by voice ----------
+    // Tap REPLY, say it, and it's read back then sent (as text) through WhatsApp's own Reply
+    // button on the last chat's notification. A big CANCEL shows for a few seconds first.
+
+    private var replyBtn: Button? = null
+    private var replyBox: View? = null
+    private val sendReplyNow = Runnable { sendPendingReply() }
+    private var pendingReply: Pair<String, String>? = null   // chat to text
+
+    private fun replyButton(): Button = Button(this).apply {
+        text = "🎤 REPLY"
+        textSize = 22f
+        isAllCaps = false
+        setTextColor(Color.WHITE)
+        typeface = Typeface.DEFAULT_BOLD
+        maxLines = 1
+        val bevel = BevelDrawable(resources.displayMetrics.density, Look.GREEN)
+        background = bevel
+        stateListAnimator = null
+        minWidth = 0; minimumWidth = 0
+        setPadding(dp(4f), 0, dp(4f), 0)
+        if (Build.VERSION.SDK_INT >= 26) setAutoSizeTextTypeUniformWithConfiguration(12, 30, 1, TypedValue.COMPLEX_UNIT_SP)
+        setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> bevel.pressed = true
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> bevel.pressed = false
+            }
+            false
+        }
+        setOnClickListener { replyPressed() }
+        replyBtn = this
+    }
+
+    private fun replyPressed() {
+        if (!::rusty.isInitialized) return
+        // Second tap while listening: finished talking, send it now.
+        if (rusty.dictating) { rusty.finishDictation(); return }
+        // Tapped during the countdown: send straight away.
+        if (pendingReply != null) { uiHandler.removeCallbacks(sendReplyNow); sendPendingReply(); return }
+        val chat = VoiceNoteService.replyChat
+        if (chat == null || !VoiceNoteService.canReply()) {
+            statusText.text = "No WhatsApp message to reply to (the notification's gone)"
+            rusty.sayLine("No WhatsApp message to reply to.")
+            return
+        }
+        replyBtn?.text = "🎤 SEND"
+        statusText.text = "Reply to $chat – say it now, tap SEND when done"
+        rusty.dictate { text, error ->
+            replyBtn?.text = "🎤 REPLY"
+            if (text == null) {
+                statusText.text = error ?: "Didn't catch that"
+                rusty.doneWithReply()
+                return@dictate
+            }
+            pendingReply = chat to text
+            showReplyConfirm(chat, text)
+            // Read it back, then send a couple of seconds after unless cancelled.
+            rusty.sayLine("Sending to $chat: $text") {
+                if (pendingReply != null) {
+                    uiHandler.removeCallbacks(sendReplyNow)
+                    uiHandler.postDelayed(sendReplyNow, 2_500)
+                }
+            }
+            // In case the voice is off or fails, never wait for ever.
+            uiHandler.postDelayed(sendReplyNow, 20_000)
+        }
+    }
+
+    private fun showReplyConfirm(chat: String, text: String) {
+        if (!::screenFrame.isInitialized) return
+        hideReplyConfirm()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.argb(225, 0, 0, 0))
+            isClickable = true
+            setPadding(dp(20f), dp(12f), dp(20f), dp(12f))
+        }
+        box.addView(TextView(this).apply {
+            this.text = "Sending to $chat:"
+            setTextColor(Color.argb(200, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            gravity = Gravity.CENTER
+        })
+        box.addView(TextView(this).apply {
+            this.text = "“$text”"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            maxLines = 4
+            setPadding(0, dp(8f), 0, dp(16f))
+        })
+        val cancel = Button(this).apply {
+            this.text = "✕  CANCEL"
+            textSize = 30f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            background = BevelDrawable(resources.displayMetrics.density, Look.RED)
+            stateListAnimator = null
+            setOnClickListener { cancelReply() }
+        }
+        box.addView(cancel, LinearLayout.LayoutParams(dp(320f), dp(110f)))
+        screenFrame.addView(box, android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.MATCH_PARENT))
+        replyBox = box
+    }
+
+    private fun hideReplyConfirm() {
+        replyBox?.let { screenFrame.removeView(it) }
+        replyBox = null
+    }
+
+    private fun cancelReply() {
+        uiHandler.removeCallbacks(sendReplyNow)
+        pendingReply = null
+        hideReplyConfirm()
+        statusText.text = "Reply cancelled"
+        if (::rusty.isInitialized) rusty.doneWithReply()
+    }
+
+    private fun sendPendingReply() {
+        uiHandler.removeCallbacks(sendReplyNow)
+        val (chat, text) = pendingReply ?: return
+        pendingReply = null
+        hideReplyConfirm()
+        val ok = VoiceNoteService.sendReply(this, text)
+        statusText.text = if (ok) "Sent to $chat" else "Couldn't send – the WhatsApp notification had gone"
+        if (::rusty.isInitialized) rusty.sayLine(if (ok) "Sent." else "Couldn't send that, the notification had gone.") { rusty.doneWithReply() }
+    }
+
     /**
      * Rings Claude: asks the Claude app to start listening straight away (its voice/assistant
      * entry), and if it won't take that, just opens the app.
@@ -2125,7 +2257,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
         }
         driveText = tile(row4, "DRIVING TODAY")
         // Big "ring Claude" button – fills the spare spot beside DRIVING TODAY so it's easy to hit.
-        row4.addView(callClaudeButton(), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+        row4.addView(callClaudeButton(), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.75f).apply {
+            setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
+        })
+        // Big mic button: say a reply to whoever last messaged on WhatsApp.
+        row4.addView(replyButton(), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.75f).apply {
             setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
         })
         timerStart = prefs.getLong("timerStart", 0L)
