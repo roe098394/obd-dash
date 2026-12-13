@@ -122,7 +122,29 @@ object Places {
     fun mphNow(): Int? =
         CarState.speedKmh?.let { (it * 0.621371).roundToInt() }.takeIf { CarState.connected } ?: gpsMph
 
+    // ---------- Miles while the dongle isn't connected ----------
+    private var prevLa = 0.0
+    private var prevLo = 0.0
+    private var prevAt = 0L
+    private var gapKm = 0.0
+
+    /** Distance driven on GPS alone since last asked (the dongle wasn't giving a speed). */
+    @Synchronized fun takeGapKm(): Double { val k = gapKm; gapKm = 0.0; return k }
+
+    @Synchronized private fun countGap(loc: Location) {
+        if (!loc.hasAccuracy() || loc.accuracy > 30f) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val obdQuiet = now - CarState.obdSpeedAt > 5_000
+        if (prevAt != 0L && now - prevAt < 30_000 && obdQuiet && loc.hasSpeed() && loc.speed > 1.5f) {
+            val d = dist(prevLa, prevLo, loc.latitude, loc.longitude)
+            // Ignore GPS jumps: nothing the C1 does covers more than ~70 m a second.
+            if (d < (now - prevAt) / 1000.0 * 70 + 20) gapKm += d / 1000.0
+        }
+        prevLa = loc.latitude; prevLo = loc.longitude; prevAt = now
+    }
+
     private fun update(loc: Location) {
+        countGap(loc)
         val la = loc.latitude
         val lo = loc.longitude
         lat = la; lon = lo

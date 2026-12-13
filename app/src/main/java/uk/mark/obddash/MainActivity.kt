@@ -129,6 +129,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
             clockText.text = SimpleDateFormat("HH:mm", Locale.UK).format(Date())
             showXmas()
             refreshBattery()
+            addGpsGap()
+            obdWatchdog()
             clockHandler.postDelayed(this, 10_000)
         }
     }
@@ -325,6 +327,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             pickDevice()
             return
         }
+        ObdConnection.init(prefs)
         obd?.stop()
         obd = ObdConnection(ad, addr, this) { isCharging() }.also { it.fastRevs = turboRevs(); it.cycleMs = if (saverOn) 1000L else 500L; it.start() }
     }
@@ -394,6 +397,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         val now = SystemClock.elapsedRealtime()
         val sp = r.speedKmh
         if (sp != null) {
+            CarState.obdSpeedAt = now
             if (lastSpeedTime != 0L) {
                 val hours = (now - lastSpeedTime) / 3_600_000.0
                 if (hours > 0 && hours < 30.0 / 3600) {
@@ -530,6 +534,34 @@ class MainActivity : Activity(), ObdConnection.Listener {
             else -> "\uD83C\uDF84 $days days"
         }
         xmasText.visibility = if (days <= 60) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * If the car's on (charging) but the dongle hasn't said a word for 30 s, the connection is
+     * stuck – throw it away and start again from scratch, exactly like choosing it in Settings.
+     */
+    private fun obdWatchdog() {
+        val o = obd ?: return
+        if (!Power.charging(this)) return
+        if (adapter()?.isEnabled != true) return
+        val now = SystemClock.elapsedRealtime()
+        val last = maxOf(o.lastReplyAt, o.startedAt)
+        if (now - last > 30_000) {
+            statusText.text = "Dongle stuck – starting a fresh connection…"
+            startObd()
+        }
+    }
+
+    /** Miles the GPS saw while the dongle wasn't giving a speed, so the day's total isn't short. */
+    private fun addGpsGap() {
+        val km = Places.takeGapKm()
+        if (km <= 0.0 || !::fuel.isInitialized) return
+        checkNewDay()
+        todayKm += km
+        todayLitres += fuel.gapMiles(km * KM_TO_MI)
+        showToday()
+        showFuel()
+        saveToday()
     }
 
     private fun isCharging(): Boolean {
@@ -1938,8 +1970,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_POWER_CONNECTED) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                // Car's just started: look for the dongle now, not after the paused wait.
+                // Car's just started: look for the dongle now, not after the paused wait. Give the
+                // dongle a few seconds to power up, then start completely fresh – the same thing
+                // picking it by hand in Settings does, which was the only thing that worked.
                 obd?.kick()
+                uiHandler.postDelayed({ if (!connected && prefs.getString("device", null) != null) startObd() }, 4_000)
                 // Radio was on when he left: bring it back once any waiting voice notes have
                 // played (they hold for 20 s after the car starts, so wait at least that long).
                 if (prefs.getBoolean(KEY_RADIO_RESUME, false) && radio.station != null && !radio.playing) {

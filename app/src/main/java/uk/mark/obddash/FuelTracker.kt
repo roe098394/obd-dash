@@ -55,6 +55,16 @@ class FuelTracker(private val prefs: SharedPreferences) {
         return used
     }
 
+    /** Miles driven while the dongle was off (counted from GPS): use the learned mpg. */
+    fun gapMiles(miles: Double): Double {
+        if (miles <= 0) return 0.0
+        milesSinceLight = milesSinceLight?.plus(miles)
+        val used = miles / mpg * LITRES_PER_GALLON
+        usedSinceLight += used
+        litres = litres?.let { (it - used).coerceAtLeast(0.0) }
+        return used
+    }
+
     fun addFuel(pounds: Double, pencePerLitre: Float) {
         val added = pounds * 100 / pencePerLitre
         lastPricePence = pencePerLitre

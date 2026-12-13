@@ -3,6 +3,8 @@ package uk.mark.obddash
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothSocket
+import android.content.SharedPreferences
+import android.os.SystemClock
 import android.os.Handler
 import android.os.Looper
 import java.io.IOException
@@ -57,6 +59,11 @@ class ObdConnection(
     private var autoChecked = false
     private var supported: Set<Int>? = null
     private val main = Handler(Looper.getMainLooper())
+
+    /** When this connection was started, and when the dongle last said anything back. */
+    val startedAt = SystemClock.elapsedRealtime()
+    @Volatile var lastReplyAt = 0L
+        private set
 
     fun start() {
         if (running) return
@@ -169,8 +176,13 @@ class ObdConnection(
             try {
                 sock = make()
                 socket = sock
-                sock.connect()
-                goodMethod = i
+                // Android's connect() can hang for ages (worse with a Bluetooth speaker playing),
+                // so give each try 8 s and then pull the plug on it and move on.
+                val stuck = sock
+                val guard = Runnable { try { stuck.close() } catch (_: Exception) {} }
+                main.postDelayed(guard, 8_000)
+                try { sock.connect() } finally { main.removeCallbacks(guard) }
+                if (goodMethod != i) { goodMethod = i; saveGood() }
                 return sock
             } catch (e: Exception) {
                 lastError = e
@@ -204,7 +216,7 @@ class ObdConnection(
             cmd("ATST FF") // give a slow ECU the longest time to answer
             val reply = clean(cmd("0100", 15000))
             if (reply.contains("4100")) {
-                goodProtocol = p
+                if (goodProtocol != p) { goodProtocol = p; saveGood() }
                 val dp = clean(cmd("ATDPN")).removePrefix("A")
                 isCan = dp.isNotEmpty() && dp[0] in "6789"
                 cmd("ATST 64") // back to a normal, quicker timeout
@@ -289,6 +301,7 @@ class ObdConnection(
                 if (ch < 0) throw IOException("dongle closed")
                 if (ch == '>'.code) {
                     silentReplies = 0
+                    lastReplyAt = SystemClock.elapsedRealtime()
                     addLog(c, sb.toString())
                     return sb.toString()
                 }
@@ -368,6 +381,23 @@ class ObdConnection(
         @Volatile private var goodProtocol: String? = null
         /** Which socket type (0 secure, 1 insecure, 2 channel 1) connected last, tried first next time. */
         @Volatile private var goodMethod: Int = 0
+        private var prefs: SharedPreferences? = null
+
+        /**
+         * Remember which protocol and socket type worked, across app restarts. Before, these were
+         * forgotten every time the app was closed, so each start went through the slow K-line
+         * protocols one by one (up to 15 s each) before finding the car.
+         */
+        fun init(p: SharedPreferences) {
+            if (prefs != null) return
+            prefs = p
+            goodProtocol = p.getString("obdProtocol", null)
+            goodMethod = p.getInt("obdSocket", 0)
+        }
+
+        private fun saveGood() {
+            prefs?.edit()?.putString("obdProtocol", goodProtocol)?.putInt("obdSocket", goodMethod)?.apply()
+        }
         private val logLines = ArrayDeque<String>()
 
         private fun addLog(cmd: String, reply: String) {

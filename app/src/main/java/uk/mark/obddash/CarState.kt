@@ -14,6 +14,8 @@ object CarState {
     @Volatile var connected = false
     @Volatile var rpm: Int? = null
     @Volatile var speedKmh: Int? = null
+    /** elapsedRealtime of the last speed the car itself gave us; GPS fills in miles when this goes stale. */
+    @Volatile var obdSpeedAt = 0L
     @Volatile var coolantC: Int? = null
     @Volatile var intakeC: Int? = null
     @Volatile var loadPct: Int? = null
