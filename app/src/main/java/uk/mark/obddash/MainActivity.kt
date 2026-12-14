@@ -879,13 +879,16 @@ class MainActivity : Activity(), ObdConnection.Listener {
     // contact (or if Laura's saved under another name, e.g. "Laura ❤️").
 
     private fun callLauraButton(): Button = Button(this).apply {
-        text = "🎀 " + prefs.getString(KEY_LAURA_LABEL, "LAURA")
+        // Just a big pink bow filling the tile (no words), drawn so it's pink on any phone.
+        text = ""
+        contentDescription = "Ring " + prefs.getString(KEY_LAURA_LABEL, "LAURA")
         textSize = 22f
         isAllCaps = false
         setTextColor(Color.WHITE)
         typeface = Typeface.DEFAULT_BOLD
         maxLines = 1
         val bevel = BevelDrawable(resources.displayMetrics.density, WA_GREEN)
+        bevel.icon = PinkBowDrawable()
         background = bevel
         stateListAnimator = null
         minWidth = 0; minimumWidth = 0
@@ -1042,7 +1045,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 val (id, name) = all[i]
                 prefs.edit().putLong(KEY_LAURA_ID, id).putString(KEY_LAURA_NAME, name)
                     .putString(KEY_LAURA_LABEL, name.split(" ").first().uppercase().take(8)).apply()
-                lauraBtn?.text = "🎀 " + prefs.getString(KEY_LAURA_LABEL, "LAURA")
+                lauraBtn?.contentDescription = "Ring " + prefs.getString(KEY_LAURA_LABEL, "LAURA")
                 if (callAfter) callLaura()
             }
             .setNegativeButton("Cancel", null)

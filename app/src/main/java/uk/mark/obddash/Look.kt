@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
 import android.graphics.RectF
@@ -76,6 +77,9 @@ class BevelDrawable(private val density: Float, indicator: Int? = null) : Drawab
         set(v) { field = v; invalidateSelf() }
     var pressed = false
         set(v) { field = v; invalidateSelf() }
+    /** Optional picture drawn as big as fits in the middle, above the indicator line. */
+    var icon: Drawable? = null
+        set(v) { field = v; invalidateSelf() }
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val r = RectF()
@@ -110,6 +114,18 @@ class BevelDrawable(private val density: Float, indicator: Int? = null) : Drawab
             val y = r.bottom - 5 * density
             p.color = col
             canvas.drawRoundRect(cx - lw / 2, y, cx + lw / 2, y + 2.5f * density, density, density, p)
+        }
+
+        icon?.let { ic ->
+            val pad = 4 * density
+            val bottom = r.bottom - (if (indicator != null) 8 * density else pad)
+            val size = minOf(r.width() - 2 * pad, bottom - r.top - pad)
+            if (size > 0) {
+                val cx = r.centerX()
+                val cy = (r.top + pad + bottom) / 2f
+                ic.setBounds((cx - size / 2).toInt(), (cy - size / 2).toInt(), (cx + size / 2).toInt(), (cy + size / 2).toInt())
+                ic.draw(canvas)
+            }
         }
     }
 
@@ -155,4 +171,54 @@ class WifiIconDrawable(private val density: Float) : Drawable() {
     override fun setColorFilter(colorFilter: ColorFilter?) { arc.colorFilter = colorFilter; dot.colorFilter = colorFilter }
     @Deprecated("Deprecated in Java")
     override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
+/** A big pink ribbon bow (Laura's button) – drawn, so it looks the same on any phone. */
+class PinkBowDrawable : Drawable() {
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND
+    }
+    private val tailL = Path().apply { moveTo(45f, 54f); lineTo(30f, 93f); lineTo(37f, 88f); lineTo(42f, 95f); lineTo(53f, 58f); close() }
+    private val tailR = Path().apply { moveTo(55f, 54f); lineTo(70f, 93f); lineTo(63f, 88f); lineTo(58f, 95f); lineTo(47f, 58f); close() }
+    private val loopL = Path().apply { moveTo(44f, 42f); cubicTo(30f, 22f, 10f, 14f, 5f, 26f); cubicTo(1f, 37f, 6f, 58f, 18f, 62f); cubicTo(28f, 65f, 38f, 58f, 44f, 54f); close() }
+    private val loopR = Path().apply { moveTo(56f, 42f); cubicTo(70f, 22f, 90f, 14f, 95f, 26f); cubicTo(99f, 37f, 94f, 58f, 82f, 62f); cubicTo(72f, 65f, 62f, 58f, 56f, 54f); close() }
+    private val foldL = Path().apply { moveTo(44f, 46f); cubicTo(34f, 38f, 22f, 34f, 16f, 40f); cubicTo(22f, 42f, 32f, 46f, 42f, 52f); close() }
+    private val foldR = Path().apply { moveTo(56f, 46f); cubicTo(66f, 38f, 78f, 34f, 84f, 40f); cubicTo(78f, 42f, 68f, 46f, 58f, 52f); close() }
+    private val shineL = Path().apply { moveTo(12f, 28f); cubicTo(16f, 22f, 24f, 22f, 30f, 27f) }
+    private val shineR = Path().apply { moveTo(70f, 27f); cubicTo(76f, 22f, 84f, 22f, 88f, 28f) }
+    private val knot = RectF(41f, 38f, 59f, 59f)
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val k = minOf(b.width(), b.height()) / 100f
+        if (k <= 0f) return
+        canvas.save()
+        canvas.translate(b.exactCenterX() - 50f * k, b.exactCenterY() - 50f * k)
+        canvas.scale(k, k)
+        line.color = 0xFFA8205A.toInt(); line.strokeWidth = 1.6f
+
+        fill.shader = LinearGradient(0f, 54f, 0f, 95f, 0xFFF0559C.toInt(), 0xFFD93A82.toInt(), Shader.TileMode.CLAMP)
+        for (t in arrayOf(tailL, tailR)) { canvas.drawPath(t, fill); canvas.drawPath(t, line) }
+        fill.shader = LinearGradient(0f, 18f, 0f, 64f, 0xFFFFA6D2.toInt(), 0xFFF0559C.toInt(), Shader.TileMode.CLAMP)
+        for (l in arrayOf(loopL, loopR)) { canvas.drawPath(l, fill); canvas.drawPath(l, line) }
+        fill.shader = null
+        fill.color = 0xCCD93A82.toInt()
+        canvas.drawPath(foldL, fill); canvas.drawPath(foldR, fill)
+
+        val shine = Paint(line).apply { color = 0xE6FFE0EF.toInt(); strokeWidth = 2.5f }
+        canvas.drawPath(shineL, shine); canvas.drawPath(shineR, shine)
+
+        fill.color = 0xFFF25CA2.toInt()
+        canvas.drawRoundRect(knot, 6f, 6f, fill)
+        canvas.drawRoundRect(knot, 6f, 6f, line)
+        shine.color = 0xFFFFD0E6.toInt(); shine.strokeWidth = 2.2f
+        canvas.drawLine(45f, 42f, 52f, 42f, shine)
+        canvas.restore()
+    }
+
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(colorFilter: ColorFilter?) {}
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
