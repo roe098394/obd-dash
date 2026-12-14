@@ -879,7 +879,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
     // contact (or if Laura's saved under another name, e.g. "Laura ❤️").
 
     private fun callLauraButton(): Button = Button(this).apply {
-        text = "📞 " + prefs.getString(KEY_LAURA_LABEL, "LAURA")
+        text = "🎀 " + prefs.getString(KEY_LAURA_LABEL, "LAURA")
         textSize = 22f
         isAllCaps = false
         setTextColor(Color.WHITE)
@@ -1042,7 +1042,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 val (id, name) = all[i]
                 prefs.edit().putLong(KEY_LAURA_ID, id).putString(KEY_LAURA_NAME, name)
                     .putString(KEY_LAURA_LABEL, name.split(" ").first().uppercase().take(8)).apply()
-                lauraBtn?.text = "📞 " + prefs.getString(KEY_LAURA_LABEL, "LAURA")
+                lauraBtn?.text = "🎀 " + prefs.getString(KEY_LAURA_LABEL, "LAURA")
                 if (callAfter) callLaura()
             }
             .setNegativeButton("Cancel", null)
