@@ -915,7 +915,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
             contentResolver.query(
                 android.provider.ContactsContract.Data.CONTENT_URI,
                 arrayOf(android.provider.ContactsContract.Data._ID, android.provider.ContactsContract.Data.DISPLAY_NAME),
-                android.provider.ContactsContract.Data.MIMETYPE + "=?", arrayOf(WA_CALL_MIME),
+                android.provider.ContactsContract.Data.MIMETYPE + "=? OR " + android.provider.ContactsContract.Data.MIMETYPE + "=?",
+                arrayOf(WA_CALL_MIME, WA_BIZ_CALL_MIME),
                 android.provider.ContactsContract.Data.DISPLAY_NAME + " ASC"
             )?.use { c ->
                 while (c.moveToNext()) out.add(c.getLong(0) to (c.getString(1) ?: "?"))
@@ -937,24 +938,94 @@ class MainActivity : Activity(), ObdConnection.Listener {
         return hit?.first
     }
 
+    /** Laura's phone number from the phone's normal contacts (name starts with "Laura", emoji fine). */
+    private fun findLauraNumber(): String? {
+        val name = (prefs.getString(KEY_LAURA_NAME, "Laura") ?: "Laura").trim()
+        val first = name.split(" ").first()
+        try {
+            contentResolver.query(
+                android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER),
+                null, null, null
+            )?.use { c ->
+                val rows = ArrayList<Pair<String, String>>()
+                while (c.moveToNext()) rows.add((c.getString(0) ?: "") to (c.getString(1) ?: ""))
+                val hit = rows.firstOrNull { it.first.equals(name, true) }
+                    ?: rows.firstOrNull { it.first.startsWith(first, true) }
+                    ?: rows.firstOrNull { it.first.contains(first, true) }
+                return hit?.second?.takeIf { it.isNotBlank() }
+            }
+        } catch (_: Exception) {}
+        return null
+    }
+
+    /** UK number in WhatsApp's form: 07… → 447…, drops +, spaces and 00. */
+    private fun waNumber(raw: String): String {
+        var d = raw.filter { it.isDigit() }
+        if (d.startsWith("00")) d = d.drop(2)
+        if (d.startsWith("0")) d = "44" + d.drop(1)
+        if (d.length == 10 && d.startsWith("7")) d = "44$d"
+        return d
+    }
+
     private fun callLaura() {
         if (!hasContacts()) {
             statusText.text = "Allow contacts so the dash can find Laura on WhatsApp"
             requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQ_CONTACTS)
             return
         }
-        val id = findLaura()
-        if (id == null) { pickLauraContact(callAfter = true); return }
+        val who = (prefs.getString(KEY_LAURA_NAME, "Laura") ?: "Laura")
         if (::rusty.isInitialized) rusty.stopForCall()   // let go of the mic for the call
+        // Best way: WhatsApp's own "Voice call" contact entry rings straight away.
+        findLaura()?.let { id ->
+            for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(Uri.parse("content://com.android.contacts/data/$id"),
+                            if (pkg == "com.whatsapp") WA_CALL_MIME else WA_BIZ_CALL_MIME)
+                        .setPackage(pkg)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    statusText.text = "Ringing $who on WhatsApp…"
+                    return
+                } catch (_: Exception) {}
+            }
+        }
+        // Otherwise (this phone's WhatsApp doesn't add those entries): open her chat by number and
+        // let the auto-tap helper press WhatsApp's phone icon.
+        val raw = findLauraNumber() ?: prefs.getString(KEY_LAURA_NUMBER, null)
+        if (raw.isNullOrBlank()) { typeLauraNumber(callAfter = true); return }
+        val num = waNumber(raw)
+        UsbPopupService.ringOnWhatsApp()
         try {
-            startActivity(Intent(Intent.ACTION_VIEW)
-                .setDataAndType(Uri.parse("content://com.android.contacts/data/$id"), WA_CALL_MIME)
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?phone=$num"))
                 .setPackage("com.whatsapp")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            statusText.text = "Ringing " + (prefs.getString(KEY_LAURA_NAME, "Laura") ?: "Laura") + " on WhatsApp…"
+            statusText.text = if (UsbPopupService.isOn(this)) "Ringing $who on WhatsApp…"
+                else "Opened $who's chat – tap the phone icon (turn on Auto-tap helper in Setup to make it ring by itself)"
         } catch (_: Exception) {
-            statusText.text = "WhatsApp wouldn't start the call – is WhatsApp installed on this profile?"
+            statusText.text = "WhatsApp wouldn't open – is WhatsApp installed on this profile?"
         }
+    }
+
+    /** Type Laura's number by hand, for when she isn't in this profile's contacts. */
+    private fun typeLauraNumber(callAfter: Boolean) {
+        val box = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_PHONE
+            hint = "07…"
+            setText(prefs.getString(KEY_LAURA_NUMBER, "") ?: "")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Laura's mobile number")
+            .setMessage("Couldn't find her in this phone's contacts, so type her number once and it's remembered.")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val n = box.text.toString().trim()
+                prefs.edit().putString(KEY_LAURA_NUMBER, n).apply()
+                if (callAfter && n.isNotEmpty()) callLaura()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     /** Pick who the green call button rings (from contacts that have WhatsApp). */
@@ -964,15 +1035,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             return
         }
         val all = whatsAppCallContacts()
-        if (all.isEmpty()) {
-            AlertDialog.Builder(this)
-                .setTitle("No WhatsApp contacts found")
-                .setMessage("This phone profile has no contacts with WhatsApp yet. Add Laura's number to Contacts " +
-                    "on this phone, open WhatsApp once so it spots her, then press the button again.")
-                .setPositiveButton("OK", null)
-                .show()
-            return
-        }
+        if (all.isEmpty()) { typeLauraNumber(callAfter); return }
         AlertDialog.Builder(this)
             .setTitle("Who should the call button ring?")
             .setItems(all.map { it.second }.toTypedArray()) { _, i ->
@@ -1150,7 +1213,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 if (auto) "Auto-start with radio: ON (tap to turn off)" else "Auto-start with radio: OFF (tap to turn on)",
                 "Voice notes",
                 "Shift beep: " + prefs.getInt("shiftRpm", 3000).let { if (it == 0) "off" else "$it rpm" },
-                "Auto-tap helper (USB pop-up + hotspot): " + if (UsbPopupService.isOn(this)) "ON" else "OFF (tap to set up)",
+                "Auto-tap helper (USB pop-up, hotspot, Laura call): " + if (UsbPopupService.isOn(this)) "ON" else "OFF (tap to set up)",
                 "Check for app update",
                 "Radio presets (now: " + (radio.station?.name ?: "none") + ")",
                 "Send miles to stats page: " + if (StatsUpload.hasToken(prefs)) "ON" else "OFF (tap to add key)",
@@ -2709,6 +2772,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
         const val KEY_ROAD_ALERTS = "roadAlerts"
         const val CLAUDE_PKG = "com.anthropic.claude"
         const val WA_CALL_MIME = "vnd.android.cursor.item/vnd.com.whatsapp.voip.call"
+        const val WA_BIZ_CALL_MIME = "vnd.android.cursor.item/vnd.com.whatsapp.w4b.voip.call"
+        const val KEY_LAURA_NUMBER = "lauraNumber"
         const val WA_GREEN = 0xFF25D366.toInt()
         const val REQ_CONTACTS = 7341
         const val KEY_LAURA_ID = "lauraWaDataId"

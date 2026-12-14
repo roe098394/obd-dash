@@ -42,6 +42,7 @@ class UsbPopupService : AccessibilityService() {
         if (event.packageName == packageName) return
         val root = rootInActiveWindow ?: return
         if (Hotspot.pending && helpHotspot(root)) return
+        if (System.currentTimeMillis() < waCallUntil && helpWhatsAppCall(root)) return
         val texts = mutableListOf<String>()
         collect(root, texts, 0)
         val all = texts.joinToString(" ").lowercase(Locale.UK)
@@ -163,10 +164,53 @@ class UsbPopupService : AccessibilityService() {
         performGlobalAction(GLOBAL_ACTION_BACK)
     }
 
+    /**
+     * After the dash's Laura button opens her WhatsApp chat, taps the chat's phone (voice call)
+     * icon, then "Call" if WhatsApp asks to confirm. Only for 15 seconds after the button.
+     */
+    private fun helpWhatsAppCall(root: AccessibilityNodeInfo): Boolean {
+        val pkg = root.packageName?.toString() ?: return false
+        if (!pkg.startsWith("com.whatsapp")) return false
+        val now = System.currentTimeMillis()
+        if (now - waLastTap < 1200) return true
+        if (!waTapped) {
+            val btn = find(root, 0) { n ->
+                val d = n.contentDescription?.toString()?.lowercase(Locale.UK) ?: ""
+                val id = n.viewIdResourceName?.lowercase(Locale.UK) ?: ""
+                d == "voice call" || d == "audio call" || d == "call" ||
+                    id.contains("voice_call") || id.contains("audio_call") || id.endsWith("menuitem_call")
+            } ?: return false
+            if (clickable(btn).performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                waTapped = true; waLastTap = now
+            }
+            return true
+        }
+        // Confirm pop-up ("Start voice call?" → CALL), if WhatsApp shows one.
+        val ok = find(root, 0) { n ->
+            val t = n.text?.toString()?.trim()?.lowercase(Locale.UK)
+            (t == "call" || t == "voice call" || t == "start call") &&
+                n.className?.toString()?.contains("Button") == true
+        }
+        if (ok != null && clickable(ok).performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            waCallUntil = 0L; waLastTap = now
+            return true
+        }
+        return false
+    }
+
     override fun onInterrupt() {}
 
     companion object {
         @Volatile private var instance: UsbPopupService? = null
+        @Volatile private var waCallUntil = 0L
+        @Volatile private var waTapped = false
+        @Volatile private var waLastTap = 0L
+
+        /** Arms the helper to press WhatsApp's call button for the next 15 seconds. */
+        fun ringOnWhatsApp() {
+            waTapped = false; waLastTap = 0L
+            waCallUntil = System.currentTimeMillis() + 15_000
+        }
 
         fun closeWifiScreen() {
             instance?.closeWifiScreen()
