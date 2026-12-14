@@ -245,6 +245,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
             if (::rusty.isInitialized) rusty.onMicPermission(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
             return
         }
+        if (requestCode == REQ_CONTACTS) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) callLaura()
+            else statusText.text = "Can't ring Laura without contacts access"
+            return
+        }
         if (requestCode == 2) {
             updateVoiceButton()
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) voiceSettings()
@@ -866,6 +871,119 @@ class MainActivity : Activity(), ObdConnection.Listener {
             false
         }
         setOnClickListener { callClaude() }
+    }
+
+    // ---------- Ring Laura on WhatsApp ----------
+    // Big green button: starts a WhatsApp voice call to Laura straight away, using the
+    // "Voice call" entry WhatsApp adds to the phone's contacts. Long-press to pick a different
+    // contact (or if Laura's saved under another name, e.g. "Laura ❤️").
+
+    private fun callLauraButton(): Button = Button(this).apply {
+        text = "📞 " + prefs.getString(KEY_LAURA_LABEL, "LAURA")
+        textSize = 22f
+        isAllCaps = false
+        setTextColor(Color.WHITE)
+        typeface = Typeface.DEFAULT_BOLD
+        maxLines = 1
+        val bevel = BevelDrawable(resources.displayMetrics.density, WA_GREEN)
+        background = bevel
+        stateListAnimator = null
+        minWidth = 0; minimumWidth = 0
+        setPadding(dp(4f), 0, dp(4f), 0)
+        if (Build.VERSION.SDK_INT >= 26) setAutoSizeTextTypeUniformWithConfiguration(12, 30, 1, TypedValue.COMPLEX_UNIT_SP)
+        setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> bevel.pressed = true
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> bevel.pressed = false
+            }
+            false
+        }
+        setOnClickListener { callLaura() }
+        setOnLongClickListener { pickLauraContact(callAfter = false); true }
+        lauraBtn = this
+    }
+
+    private var lauraBtn: Button? = null
+
+    private fun hasContacts() =
+        checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+
+    /** Every WhatsApp "Voice call" contact entry on the phone: (data row id, name). */
+    private fun whatsAppCallContacts(): List<Pair<Long, String>> {
+        val out = ArrayList<Pair<Long, String>>()
+        try {
+            contentResolver.query(
+                android.provider.ContactsContract.Data.CONTENT_URI,
+                arrayOf(android.provider.ContactsContract.Data._ID, android.provider.ContactsContract.Data.DISPLAY_NAME),
+                android.provider.ContactsContract.Data.MIMETYPE + "=?", arrayOf(WA_CALL_MIME),
+                android.provider.ContactsContract.Data.DISPLAY_NAME + " ASC"
+            )?.use { c ->
+                while (c.moveToNext()) out.add(c.getLong(0) to (c.getString(1) ?: "?"))
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    /** Finds Laura's WhatsApp call entry: the one picked before, else a contact called Laura. */
+    private fun findLaura(): Long? {
+        val all = whatsAppCallContacts()
+        val saved = prefs.getLong(KEY_LAURA_ID, -1L)
+        all.firstOrNull { it.first == saved }?.let { return it.first }
+        val name = prefs.getString(KEY_LAURA_NAME, "Laura") ?: "Laura"
+        val hit = all.firstOrNull { it.second.equals(name, true) }
+            ?: all.firstOrNull { it.second.startsWith(name, true) }
+            ?: all.firstOrNull { it.second.contains(name, true) }
+        hit?.let { prefs.edit().putLong(KEY_LAURA_ID, it.first).apply() }
+        return hit?.first
+    }
+
+    private fun callLaura() {
+        if (!hasContacts()) {
+            statusText.text = "Allow contacts so the dash can find Laura on WhatsApp"
+            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQ_CONTACTS)
+            return
+        }
+        val id = findLaura()
+        if (id == null) { pickLauraContact(callAfter = true); return }
+        if (::rusty.isInitialized) rusty.stopForCall()   // let go of the mic for the call
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW)
+                .setDataAndType(Uri.parse("content://com.android.contacts/data/$id"), WA_CALL_MIME)
+                .setPackage("com.whatsapp")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            statusText.text = "Ringing " + (prefs.getString(KEY_LAURA_NAME, "Laura") ?: "Laura") + " on WhatsApp…"
+        } catch (_: Exception) {
+            statusText.text = "WhatsApp wouldn't start the call – is WhatsApp installed on this profile?"
+        }
+    }
+
+    /** Pick who the green call button rings (from contacts that have WhatsApp). */
+    private fun pickLauraContact(callAfter: Boolean) {
+        if (!hasContacts()) {
+            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQ_CONTACTS)
+            return
+        }
+        val all = whatsAppCallContacts()
+        if (all.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("No WhatsApp contacts found")
+                .setMessage("This phone profile has no contacts with WhatsApp yet. Add Laura's number to Contacts " +
+                    "on this phone, open WhatsApp once so it spots her, then press the button again.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Who should the call button ring?")
+            .setItems(all.map { it.second }.toTypedArray()) { _, i ->
+                val (id, name) = all[i]
+                prefs.edit().putLong(KEY_LAURA_ID, id).putString(KEY_LAURA_NAME, name)
+                    .putString(KEY_LAURA_LABEL, name.split(" ").first().uppercase().take(8)).apply()
+                lauraBtn?.text = "📞 " + prefs.getString(KEY_LAURA_LABEL, "LAURA")
+                if (callAfter) callLaura()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // ---------- WhatsApp reply by voice ----------
@@ -2373,6 +2491,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
         })
         costText = tile(row3, "FUEL TODAY")
         timerText = tile(row3, "TIMER")
+        // Big green button: WhatsApp call to Laura (long-press to pick someone else).
+        row3.addView(callLauraButton(), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+            setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
+        })
         timerLabel = (timerText.parent as LinearLayout).getChildAt(0) as TextView
         (timerText.parent as View).apply {
             setOnClickListener { toggleTimer() }
@@ -2586,6 +2708,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
         const val KM_TO_MI = 0.621371
         const val KEY_ROAD_ALERTS = "roadAlerts"
         const val CLAUDE_PKG = "com.anthropic.claude"
+        const val WA_CALL_MIME = "vnd.android.cursor.item/vnd.com.whatsapp.voip.call"
+        const val WA_GREEN = 0xFF25D366.toInt()
+        const val REQ_CONTACTS = 7341
+        const val KEY_LAURA_ID = "lauraWaDataId"
+        const val KEY_LAURA_NAME = "lauraName"
+        const val KEY_LAURA_LABEL = "lauraLabel"
         const val CLAUDE_DOWNLOAD = "https://apkcombo.com/claude-by-anthropic/com.anthropic.claude/download/apk"
         /** Miles after the fuel light before the dash tells you to get fuel. Change this to move the warning. */
         const val FUEL_LIGHT_WARN_MILES = 25.0
