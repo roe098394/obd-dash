@@ -140,6 +140,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private val radio by lazy { Radio(this, prefs) }
     private lateinit var radioButton: Button
     private lateinit var turboButton: Button
+    private lateinit var scanButton: Button
+    private var scanner: AddressScanner? = null
+    private val scanTicker by lazy {
+        try { android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 100) } catch (_: Exception) { null }
+    }
     private var lastStatsSend = 0L
     private var lastSentKm = -1.0
 
@@ -245,6 +250,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
             if (::rusty.isInitialized) rusty.onMicPermission(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
             return
         }
+        if (requestCode == REQ_CAMERA) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) startScan()
+            else statusText.text = "Scan needs the camera – allow it for C1 Dash"
+            return
+        }
         if (requestCode == REQ_CONTACTS) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) callLaura()
             else statusText.text = "Can't ring Laura without contacts access"
@@ -286,6 +296,8 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     override fun onDestroy() {
+        scanner?.close(); scanner = null
+        scanTicker?.release()
         if (::rusty.isInitialized) rusty.onDestroy()
         releaseLandscape()
         if (::fuel.isInitialized) fuel.save()
@@ -499,6 +511,80 @@ class MainActivity : Activity(), ObdConnection.Listener {
             releaseLandscape()
             statusText.text = "Couldn't find Google Maps on this phone – is it installed?"
         }
+    }
+
+    // ---------- Scan an address off the iPhone ----------
+
+    private fun scanPressed() {
+        if (scanner?.isRunning == true) {
+            scanner?.stop()
+            scanEnded()
+            say("Scan stopped.")
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
+            return
+        }
+        startScan()
+    }
+
+    private fun startScan() {
+        val s = scanner ?: AddressScanner(this, object : AddressScanner.Listener {
+            override fun onAddress(query: String, spoken: String, postcodeOnly: Boolean) {
+                scanEnded()
+                beeper?.let { b -> try { b.stop(); b.reloadStaticData(); b.play() } catch (_: Exception) {} }
+                statusText.text = "Address: $query"
+                say(if (postcodeOnly) "Only got the postcode. $spoken. Opening Maps." else "Got it. $spoken. Opening Maps.")
+                navigateTo(query)
+            }
+            override fun onLooking(seesText: Boolean) {
+                // Quick pip when it can see writing, slower low tick when it can't: aim by ear.
+                try {
+                    if (seesText) scanTicker?.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 80)
+                    else scanTicker?.startTone(android.media.ToneGenerator.TONE_CDMA_PIP, 60)
+                } catch (_: Exception) {}
+            }
+            override fun onGaveUp(why: String) {
+                scanEnded()
+                statusText.text = "Scan: $why"
+                say("$why. Give it another go.")
+            }
+        }).also { scanner = it }
+        // Keep the screen (and camera) on even when he unplugs the phone to point it.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        s.start()
+        scanButton.text = "Stop"
+        statusText.text = "Scanning – point the camera at the address"
+        say("Point me at the address.")
+    }
+
+    private fun scanEnded() {
+        scanButton.text = "Scan"
+        if (!isCharging()) {
+            // Still unplugged: back to the usual battery saving once he's had time to plug in.
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            uiHandler.postDelayed({
+                if (!isCharging() && !AddressScanner.active) UsbPopupService.lockScreen()
+            }, 30_000)
+        }
+    }
+
+    private fun say(line: String) {
+        if (ttsReady) tts?.speak(line, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "scan")
+    }
+
+    /** Straight into Google Maps turn-by-turn for [query]; it shows on the radio once he plugs back in. */
+    private fun navigateTo(query: String) {
+        val nav = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + Uri.encode(query) + "&mode=d"))
+            .setPackage("com.google.android.apps.maps")
+        val search = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(query)))
+        holdLandscape()
+        for (i in listOf(nav, search)) {
+            try { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return } catch (_: Exception) {}
+        }
+        releaseLandscape()
+        statusText.text = "Couldn't open Google Maps for $query"
     }
 
     // An invisible 1-pixel overlay that asks for landscape keeps the whole phone sideways,
@@ -2166,8 +2252,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 }
                 return
             }
-            // Battery saver: off charge (car off), let the screen go to sleep.
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            // Battery saver: off charge (car off), let the screen go to sleep – unless he's just
+            // unplugged it to point the camera at an address.
+            if (!AddressScanner.active) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             wasPlugged = false
             if (radio.playing || radioHeld) radioCarOff()
         }
@@ -2629,6 +2716,9 @@ class MainActivity : Activity(), ObdConnection.Listener {
             text = "Starting…"
         }
         bar.addView(button("Maps") { openMaps() })
+        // Point the phone's camera at the address on the iPhone -> Google Maps.
+        scanButton = button("Scan") { scanPressed() }
+        bar.addView(scanButton)
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
         radioButton = button("Radio") { radioPressed() }
@@ -2779,6 +2869,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         const val KEY_LAURA_NUMBER = "lauraNumber"
         const val WA_GREEN = 0xFF25D366.toInt()
         const val REQ_CONTACTS = 7341
+        const val REQ_CAMERA = 7342
         const val KEY_LAURA_ID = "lauraWaDataId"
         const val KEY_LAURA_NAME = "lauraName"
         const val KEY_LAURA_LABEL = "lauraLabel"

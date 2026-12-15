@@ -52,4 +52,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.3.1")
     // Live Rusty: the ElevenLabs live-chat connection (WebSocket).
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Scan: reads the address off the iPhone's screen, offline (model built in, no Play Services needed).
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }

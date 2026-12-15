@@ -119,7 +119,8 @@ class DashService : Service() {
     }
 
     private val screenOffTick = Runnable {
-        if (!isCharging()) UsbPopupService.lockScreen()
+        // Not while he's unplugged it to scan an address with the camera.
+        if (!isCharging() && !AddressScanner.active) UsbPopupService.lockScreen()
     }
 
     private fun isCharging(): Boolean {
