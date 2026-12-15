@@ -123,6 +123,10 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
 
     private lateinit var clockText: TextView
     private lateinit var xmasText: TextView
+    private lateinit var printerText: TextView
+    private var printerTicks = 0
+    private var printerWas = ""
+    private var printerEndedAt = 0L
     private val clockHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val clockTick = object : Runnable {
         override fun run() {
@@ -131,6 +135,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             refreshBattery()
             addGpsGap()
             obdWatchdog()
+            if (printerTicks++ % 3 == 0) checkPrinter()   // every 30 s
             clockHandler.postDelayed(this, 10_000)
         }
     }
@@ -1364,6 +1369,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
                 "Cheapest fuel (Fuel Finder): " + if (FuelPrices.hasKey(prefs)) FuelPrices.status else "tap to set up",
                 "Fault codes (engine light)",
                 "Dash cam: " + if (!DashCam.isOn(this)) "OFF (tap to turn on)" else "ON – " + DashCam.status,
+                "3D printer: " + if (Printer.isSetUp(prefs)) Printer.address(prefs) else "tap to set up",
             )) { _, i ->
                 when (i) {
                     0 -> pickDevice()
@@ -1393,6 +1399,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
                     13 -> fuelFinderSettings()
                     14 -> { if (connected) obd?.requestCodes() else statusText.text = "Not connected to the car yet" }
                     15 -> dashCamSettings()
+                    16 -> printerMenu()
                     11 -> if (!Power.canDimAll(this)) {
                         prefs.edit().putBoolean(Power.KEY_DIM_ALL, true).apply()
                         statusText.text = "Turn on \"Allow modifying system settings\" for C1 Dash, then come back"
@@ -1412,6 +1419,84 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
                 }
             }
             .setNegativeButton("Close", null)
+            .show()
+    }
+
+    // ---------- 3D printer at home ----------
+
+    private fun checkPrinter() {
+        if (!::printerText.isInitialized || !Printer.isSetUp(prefs)) return
+        Printer.check(prefs) { s -> showPrinter(s) }
+    }
+
+    private fun showPrinter(s: Printer.Status?) {
+        if (s == null) {
+            // Can't reach it: keep showing the last print, greyed, rather than flickering.
+            if (printerText.visibility == View.VISIBLE) printerText.setTextColor(Color.GRAY)
+            return
+        }
+        val pct = Math.round(s.progress * 100)
+        when (s.state) {
+            "printing" -> {
+                printerText.text = "\uD83D\uDDA8 $pct%" + (s.secondsLeft?.let { " · " + Printer.timeText(it) } ?: "")
+                printerText.setTextColor(Color.WHITE)
+            }
+            "paused" -> { printerText.text = "\uD83D\uDDA8 $pct% paused"; printerText.setTextColor(Look.AMBER) }
+            "complete" -> { printerText.text = "\uD83D\uDDA8 Done \u2713"; printerText.setTextColor(Color.rgb(90, 220, 90)) }
+            "error" -> { printerText.text = "\uD83D\uDDA8 Failed"; printerText.setTextColor(GaugeView.RED) }
+            else -> printerText.text = ""
+        }
+        // Buzz once when a print finishes or fails (no talking); "Done"/"Failed" then shows for an hour.
+        if ((printerWas == "printing" || printerWas == "paused") && (s.state == "complete" || s.state == "error")) {
+            printerEndedAt = android.os.SystemClock.elapsedRealtime()
+            if (s.state == "complete") { buzz(0, 200, 120, 200, 120, 200); statusText.text = "3D print finished" }
+            else { buzz(0, 700); statusText.text = "3D print failed – check the printer" }
+        }
+        val recentEnd = printerEndedAt != 0L && android.os.SystemClock.elapsedRealtime() - printerEndedAt < 3_600_000L
+        val show = s.state == "printing" || s.state == "paused" ||
+            ((s.state == "complete" || s.state == "error") && recentEnd)
+        printerText.visibility = if (show) View.VISIBLE else View.GONE
+        printerWas = s.state
+    }
+
+    private fun printerMenu() {
+        val s = Printer.last
+        val info = when {
+            !Printer.isSetUp(prefs) -> "Not set up yet"
+            Printer.lastError.isNotEmpty() -> Printer.lastError
+            s == null -> "Checking…"
+            else -> "${s.state.replaceFirstChar { it.uppercase() }} – ${Math.round(s.progress * 100)}%" +
+                (s.secondsLeft?.let { ", " + Printer.timeText(it) + " left" } ?: "") +
+                (if (s.file.isNotBlank()) "\n${s.file}" else "")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("3D printer")
+            .setMessage(info)
+            .setPositiveButton("Set address") { _, _ -> printerAddress() }
+            .setNeutralButton("Check now") { _, _ -> statusText.text = "Checking the printer…"; Printer.check(prefs) { st ->
+                showPrinter(st); statusText.text = if (st != null) "Printer: ${st.state}" else Printer.lastError } }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun printerAddress() {
+        val box = EditText(this).apply {
+            setText(Printer.address(prefs))
+            hint = "100.x.x.x (the Pi's Tailscale IP)"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Printer address")
+            .setMessage("Type the Pi's Tailscale address. Leave it empty to turn the printer off on the dash.")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                prefs.edit().putString(Printer.KEY_ADDR, box.text.toString().trim()).apply()
+                if (Printer.isSetUp(prefs)) { statusText.text = "Checking the printer…"; Printer.check(prefs) { st ->
+                    showPrinter(st); statusText.text = if (st != null) "Printer found – ${st.state}" else Printer.lastError } }
+                else { printerText.visibility = View.GONE; statusText.text = "Printer off" }
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -2830,6 +2915,16 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             setPadding(0, 0, dp(14f), 0)
         }
         info.addView(xmasText)
+        // 3D printer at home (over Tailscale): only shows while it's printing or has just finished.
+        printerText = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, dp(14f), 0)
+            visibility = View.GONE
+            setOnClickListener { printerMenu() }
+        }
+        info.addView(printerText)
         statusText = TextView(this).apply {
             setTextColor(GaugeView.GREY)
             textSize = 15f
