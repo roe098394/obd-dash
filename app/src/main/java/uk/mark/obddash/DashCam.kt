@@ -55,7 +55,7 @@ import kotlin.math.sqrt
 /**
  * Dash cam: records the P30's back camera in the background while the car is on.
  *
- *  - 1080p, ~3-minute clips into DashCam/loop; oldest deleted past [LOOP_LIMIT_BYTES] (or when the phone gets full).
+ *  - 720p, ~3-minute clips into DashCam/loop; oldest deleted past [LOOP_LIMIT_BYTES] (or when the phone gets full).
  *  - A hard knock / braking, or the Save clip button, moves the clip before + the clip being recorded into DashCam/saved,
  *    where they're never looped over.
  *  - Each clip gets a .srt beside it with the time, speed and position every second (VLC shows it as subtitles).
@@ -69,7 +69,8 @@ object DashCam {
     const val LOOP_LIMIT_BYTES = 20L * 1024 * 1024 * 1024
     /** Keep at least this much free on the phone, whatever the loop size. */
     const val MIN_FREE_BYTES = 3L * 1024 * 1024 * 1024
-    const val BITRATE = 8_000_000
+    /** 720p at 4 Mbit/s: much less work for the phone than 1080p at 8, so it can charge on the car cable. */
+    const val BITRATE = 4_000_000
     const val CLIP_SECONDS = 180
     /** Knock / braking that saves the clip, in g, on top of gravity. */
     const val CRASH_G = 2.0f
@@ -316,8 +317,8 @@ class DashCamService : Service(), SensorEventListener {
         sensorDeg = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val vids = map?.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
-        val size = vids.firstOrNull { it.width == 1920 && it.height == 1080 }
-            ?: vids.filter { it.width * 9 == it.height * 16 && it.width <= 1920 }.maxByOrNull { it.width }
+        val size = vids.firstOrNull { it.width == 1280 && it.height == 720 }
+            ?: vids.filter { it.width * 9 == it.height * 16 && it.width <= 1280 }.maxByOrNull { it.width }
             ?: Size(1280, 720)
         cleanUp()
         if (!freeSpaceOk()) { setStatus("Phone full – clear some clips"); return }

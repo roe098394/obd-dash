@@ -2514,6 +2514,42 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         }
         if (!saverOn && losingTicks >= 3) setSaver(true)
         else if (saverOn && (gainingTicks >= 3 || !Power.charging(this))) setSaver(false)
+        checkDrainWarning(ma)
+    }
+
+    // ---------- Still losing charge after 5 minutes on the car cable ----------
+    // Two long buzzes and a box with a big "Turn dash cam off" button (no talking). Only once per
+    // drain: it can warn again after the battery has started gaining or the phone's been unplugged.
+
+    private var drainSince = 0L
+    private var drainWarned = false
+    private var drainDialog: AlertDialog? = null
+
+    private fun checkDrainWarning(ma: Int?) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        when {
+            ma == null -> { drainSince = 0L; if (!Power.charging(this)) drainWarned = false }
+            ma < -30 -> if (drainSince == 0L) drainSince = now
+            ma > 100 -> { drainSince = 0L; drainWarned = false; drainDialog?.dismiss() }
+        }
+        if (drainWarned || drainSince == 0L || now - drainSince < DRAIN_WARN_MS) return
+        drainWarned = true
+        buzz(0, 400, 200, 400)
+        val pct = Power.percent(this)
+        val camOn = DashCam.isOn(this) && DashCam.recording
+        val b = AlertDialog.Builder(this)
+            .setTitle("Phone isn't charging")
+            .setMessage("It's been losing charge for 5 minutes on the car cable (now $pct%, ${ma ?: 0}mA)." +
+                if (camOn) "\n\nThe dash cam uses the most power." else "")
+            .setNegativeButton("Leave it", null)
+        if (camOn) b.setPositiveButton("Turn dash cam off") { _, _ -> setDashCam(false) }
+        statusText.text = "Phone losing charge on the car cable ($pct%)"
+        try {
+            drainDialog = b.show().also { d ->
+                for (w in listOf(android.content.DialogInterface.BUTTON_POSITIVE, android.content.DialogInterface.BUTTON_NEGATIVE))
+                    d.getButton(w)?.textSize = 24f
+            }
+        } catch (_: Exception) {}
     }
 
     private fun setSaver(on: Boolean) {
@@ -2954,8 +2990,9 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
     private fun updateCamButton() {
         if (!::camButton.isInitialized) return
         val rec = DashCam.recording
-        camButton.text = if (rec) "● Cam" else "Cam"
-        camButton.setTextColor(if (rec) Color.rgb(255, 70, 70) else Color.WHITE)
+        val off = !DashCam.isOn(this)
+        camButton.text = when { off -> "Cam: Off"; rec -> "● Cam"; else -> "Cam" }
+        camButton.setTextColor(when { off -> Color.GRAY; rec -> Color.rgb(255, 70, 70); else -> Color.WHITE })
     }
 
     override fun onDashCamStatus() {
@@ -2991,8 +3028,25 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         info.setTextColor(if (DashCam.recording) Color.rgb(255, 90, 90) else Color.WHITE)
     }
 
+    /** Turn the dash cam on or off (remembered, so it stays that way after the car restarts). */
+    private fun setDashCam(on: Boolean) {
+        prefs.edit().putBoolean(DashCam.KEY_ON, on).apply()
+        if (!on) {
+            hideCamPage()
+            DashCam.stop(this)
+            statusText.text = "Dash cam off – tap Cam to turn it back on"
+        } else if (!DashCam.hasCamera(this)) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA_DASH)
+        } else {
+            DashCam.start(this)
+            statusText.text = "Dash cam on"
+        }
+        updateCamButton()
+    }
+
     private fun showCamPage() {
-        if (!DashCam.isOn(this)) { statusText.text = "Dash cam is off – turn it on in Setup"; return }
+        // Off: one tap on Cam turns it back on.
+        if (!DashCam.isOn(this)) { setDashCam(true); if (!DashCam.hasCamera(this)) return }
         if (!DashCam.hasCamera(this)) {
             requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA_DASH)
             return
@@ -3023,8 +3077,9 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             setTextColor(Color.rgb(255, 90, 90))
         }
         val clips = button("Clips") { clipsMenu() }.apply { textSize = 24f }
+        val off = button("Cam off") { setDashCam(false) }.apply { textSize = 24f; setTextColor(Look.AMBER) }
         val close = button("Close") { hideCamPage() }.apply { textSize = 24f }
-        for (b in listOf(save, clips, close)) {
+        for (b in listOf(save, clips, off, close)) {
             row.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
                 setMargins(dp(6f), dp(6f), dp(6f), dp(6f))
             })
@@ -3238,19 +3293,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
                 "Loop: ${gb(DashCam.loopBytes(this))} of ${gb(DashCam.LOOP_LIMIT_BYTES)} GB, oldest deleted first",
             )) { _, i ->
                 when (i) {
-                    0 -> {
-                        prefs.edit().putBoolean(DashCam.KEY_ON, !on).apply()
-                        if (on) {
-                            DashCam.stop(this)
-                            statusText.text = "Dash cam off"
-                        } else if (!DashCam.hasCamera(this)) {
-                            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA_DASH)
-                        } else {
-                            DashCam.start(this)
-                            statusText.text = "Dash cam on"
-                        }
-                        updateCamButton()
-                    }
+                    0 -> setDashCam(!on)
                     1 -> {
                         prefs.edit().putBoolean(DashCam.KEY_FLIP, !flip).apply()
                         DashCam.restart(this)
@@ -3295,6 +3338,8 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         const val REQ_CONTACTS = 7341
         const val REQ_CAMERA = 7342
         const val REQ_CAMERA_DASH = 7343
+        /** How long the phone can lose charge on the car cable before the warning comes up. */
+        const val DRAIN_WARN_MS = 5 * 60_000L
         /** Passcode to delete dash cam clips, stored as its SHA-256 so it isn't readable in the code. */
         const val DELETE_CODE_SHA256 = "0216172ac4c7b0905443f1e7928b8298b2b54e29e76a282e79e18362f14270d0"
         const val KEY_LAURA_ID = "lauraWaDataId"
