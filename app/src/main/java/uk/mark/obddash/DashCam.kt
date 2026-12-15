@@ -69,10 +69,15 @@ object DashCam {
     const val LOOP_LIMIT_BYTES = 20L * 1024 * 1024 * 1024
     /** Keep at least this much free on the phone, whatever the loop size. */
     const val MIN_FREE_BYTES = 3L * 1024 * 1024 * 1024
-    const val BITRATE = 12_000_000
+    const val BITRATE = 8_000_000
     const val CLIP_SECONDS = 180
     /** Knock / braking that saves the clip, in g, on top of gravity. */
     const val CRASH_G = 1.6f
+    /** After power comes on, how long to wait for proof it's the car (movement, GPS speed or the dongle). */
+    const val CONFIRM_MS = 5 * 60_000L
+    /** Battery too hot: pause at HOT_C, carry on once back down to COOL_C. */
+    const val HOT_C = 45f
+    const val COOL_C = 40f
 
     interface Listener {
         fun onDashCamStatus()
@@ -179,8 +184,8 @@ class DashCamService : Service(), SensorEventListener {
         when (intent?.action) {
             ACTION_SAVE -> bg?.post { saveNow("Clip saved") }
             ACTION_PAUSE -> { paused = true; bg?.post { stopRecording() } }
-            ACTION_RESUME -> { paused = false; if (Power.charging(this)) bg?.post { startRecording() } }
-            else -> if (Power.charging(this) && !paused) bg?.post { startRecording() }
+            ACTION_RESUME -> { paused = false; bg?.post { evaluate() } }
+            else -> bg?.post { evaluate() }
         }
         return START_STICKY
     }
@@ -189,15 +194,75 @@ class DashCamService : Service(), SensorEventListener {
 
     private val power = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            main.removeCallbacks(powerOff)
+            val now = SystemClock.elapsedRealtime()
             if (i.action == Intent.ACTION_POWER_CONNECTED) {
-                if (!paused) bg?.post { startRecording() }
+                // Only a fresh start if it was really off (not the blip while the engine cranks).
+                if (unpluggedAt == 0L || now - unpluggedAt > POWER_GRACE_MS) { powerOnAt = now; carConfirmed = false }
+                unpluggedAt = 0L
             } else {
-                main.postDelayed(powerOff, 20_000)
+                unpluggedAt = now
             }
+            bg?.post { evaluate() }
         }
     }
-    private val powerOff = Runnable { if (!Power.charging(this)) bg?.post { stopRecording() } }
+
+    // ---------- when to record ----------
+    // Starts the moment power comes on (so nothing's missed), and keeps going once something shows it's
+    // really the car: the phone feels it moving, the GPS sees speed, or the dongle connects. Plugged into
+    // the laptop or a charger with none of that for 5 minutes, it stops – and starts again if it moves.
+
+    private var powerOnAt = 0L
+    private var unpluggedAt = 0L
+    private var carConfirmed = false
+    private var hot = false
+    private var retryAt = 0L
+    private var tempC = 0f
+    private var sumSq = 0.0
+    private var samples = 0
+    private val shake = ArrayDeque<Float>()
+
+    private fun powered(): Boolean =
+        Power.charging(this) || (unpluggedAt != 0L && SystemClock.elapsedRealtime() - unpluggedAt < POWER_GRACE_MS)
+
+    /** The phone's been shaking like it's in a moving car for a few of the last 10 seconds. */
+    private fun moving() = shake.count { it > 0.03f } >= 4
+
+    private fun evaluate() {
+        val now = SystemClock.elapsedRealtime()
+        // One second's worth of road vibration.
+        if (samples > 0) {
+            shake.addLast(sqrt(sumSq / samples).toFloat())
+            while (shake.size > 10) shake.removeFirst()
+            sumSq = 0.0; samples = 0
+        }
+        val on = powered()
+        if (!on) { carConfirmed = false; powerOnAt = 0L }
+        else if (powerOnAt == 0L) powerOnAt = now
+        if (on && !carConfirmed && (moving() || (DashCam.gpsMph ?: 0) >= 5 || CarState.connected)) carConfirmed = true
+
+        // Heat cut-out (battery temperature).
+        val bat = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        tempC = (bat?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
+        if (!hot && tempC >= DashCam.HOT_C) hot = true
+        else if (hot && tempC <= DashCam.COOL_C) hot = false
+
+        val inCar = carConfirmed || (powerOnAt != 0L && now - powerOnAt < DashCam.CONFIRM_MS)
+        val want = on && inCar && !paused && !hot && !AddressScanner.active
+        // (After a failed start, wait 10 s before trying the camera again.)
+        if (want && camera == null && !opening && now >= retryAt) { retryAt = now + 10_000; startRecording() }
+        else if (!want && (DashCam.recording || camera != null)) stopRecording()
+
+        if (!want) {
+            val s = when {
+                paused || AddressScanner.active -> "Paused – Scan is using the camera"
+                !on -> "Waiting for the car"
+                hot -> "Paused – too hot (${tempC.roundToInt()}°C)"
+                !inCar -> "Waiting – not moving, not in the car?"
+                else -> DashCam.status
+            }
+            if (s != DashCam.status) setStatus(s)
+        }
+    }
 
     // ---------- recording ----------
 
@@ -267,7 +332,7 @@ class DashCamService : Service(), SensorEventListener {
                     setStatus("Camera error $error")
                     releaseRecorder()
                     // try again in a bit
-                    bg?.postDelayed({ if (Power.charging(this@DashCamService)) startRecording() }, 10_000)
+                    bg?.postDelayed({ evaluate() }, 10_000)
                 }
             }, bg)
         } catch (e: Exception) {
@@ -300,7 +365,7 @@ class DashCamService : Service(), SensorEventListener {
                 MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED -> bg?.post { stopRecording(); startRecording() }
             }
         }
-        rec.setOnErrorListener { _, _, _ -> bg?.post { stopRecording(); bg?.postDelayed({ startRecording() }, 3_000) } }
+        rec.setOnErrorListener { _, _, _ -> bg?.post { stopRecording(); bg?.postDelayed({ evaluate() }, 3_000) } }
         rec.prepare()
         return rec
     }
@@ -409,7 +474,7 @@ class DashCamService : Service(), SensorEventListener {
     private val finishLocked = Runnable {
         if (lockCurrent && DashCam.recording) {
             stopRecording()
-            if (Power.charging(this) && !paused) startRecording()
+            evaluate()
         }
     }
 
@@ -479,7 +544,7 @@ class DashCamService : Service(), SensorEventListener {
 
     private val tick = object : Runnable {
         override fun run() {
-            if (DashCam.recording) bg?.post { writeSrt() }
+            bg?.post { if (DashCam.recording) writeSrt(); evaluate() }
             main.postDelayed(this, 1_000)
         }
     }
@@ -511,6 +576,7 @@ class DashCamService : Service(), SensorEventListener {
         gz = 0.9f * gz + 0.1f * e.values[2]
         val lx = e.values[0] - gx; val ly = e.values[1] - gy; val lz = e.values[2] - gz
         val g = sqrt(lx * lx + ly * ly + lz * lz) / SensorManager.GRAVITY_EARTH
+        sumSq += (g * g).toDouble(); samples++
         val now = SystemClock.elapsedRealtime()
         if (g > DashCam.CRASH_G && DashCam.recording && now - lastCrash > 30_000) {
             lastCrash = now
@@ -612,5 +678,7 @@ class DashCamService : Service(), SensorEventListener {
         const val ACTION_RESUME = "uk.mark.obddash.dashcam.RESUME"
         private const val CHANNEL = "dashcam"
         private const val NOTE_ID = 8
+        /** Power gone for less than this = the engine cranking, not the car switched off. */
+        private const val POWER_GRACE_MS = 20_000L
     }
 }
