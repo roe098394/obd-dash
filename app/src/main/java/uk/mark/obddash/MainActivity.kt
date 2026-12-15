@@ -556,6 +556,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             override fun onAddress(query: String, spoken: String, postcodeOnly: Boolean) {
                 scanEnded()
                 beeper?.let { b -> try { b.stop(); b.reloadStaticData(); b.play() } catch (_: Exception) {} }
+                buzz(0, 150, 100, 150)   // double buzz = got it
                 statusText.text = "Address: $query"
                 // Beeps only, no talking: the double beep above = got it.
                 navigateTo(query)
@@ -565,6 +566,8 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
                 try {
                     if (seesText) scanTicker?.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 80)
                     else scanTicker?.startTone(android.media.ToneGenerator.TONE_CDMA_PIP, 60)
+                    // Feel it too: firmer tap when it can see writing, faint one when it can't.
+                    if (seesText) buzz(0, 60) else buzz(0, 20)
                 } catch (_: Exception) {}
             }
             override fun onGaveUp(why: String) {
@@ -589,6 +592,16 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         try {
             if (start) scanTicker?.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 200)
             else scanTicker?.startTone(android.media.ToneGenerator.TONE_CDMA_LOW_L, 700)
+        } catch (_: Exception) {}
+        if (start) buzz(0, 100) else buzz(0, 600)
+    }
+
+    /** Vibrate: off/on times in ms, like 0, 150, 100, 150 = two buzzes. */
+    private fun buzz(vararg pattern: Long) {
+        try {
+            val v = getSystemService(Context.VIBRATOR_SERVICE) as android.os.Vibrator
+            if (!v.hasVibrator()) return
+            v.vibrate(android.os.VibrationEffect.createWaveform(pattern, -1))
         } catch (_: Exception) {}
     }
 
