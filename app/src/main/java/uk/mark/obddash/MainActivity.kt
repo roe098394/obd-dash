@@ -1438,7 +1438,8 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         val pct = Math.round(s.progress * 100)
         when (s.state) {
             "printing" -> {
-                printerText.text = "\uD83D\uDDA8 $pct%" + (s.secondsLeft?.let { " · " + Printer.timeText(it) } ?: "")
+                printerText.text = if (s.warmingUp) "\uD83D\uDDA8 Warming up"
+                    else "\uD83D\uDDA8 $pct%" + (s.secondsLeft?.let { " · " + Printer.timeText(it) } ?: "")
                 printerText.setTextColor(Color.WHITE)
             }
             "paused" -> { printerText.text = "\uD83D\uDDA8 $pct% paused"; printerText.setTextColor(Look.AMBER) }
