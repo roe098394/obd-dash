@@ -2936,7 +2936,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
 
     override fun onClipSaved(why: String) {
         statusText.text = why
-        say(why)
+        buzz(0, 300, 150, 300)   // no talking: two long buzzes = clip kept
     }
 
     override fun onPreview(bmp: android.graphics.Bitmap) {

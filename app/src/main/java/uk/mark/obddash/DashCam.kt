@@ -401,7 +401,8 @@ class DashCamService : Service(), SensorEventListener {
             bg?.removeCallbacks(finishLocked)
             bg?.postDelayed(finishLocked, 20_000)
         }
-        try { tone?.startTone(ToneGenerator.TONE_PROP_ACK, 400) } catch (_: Exception) {}
+        // Save clip button: a beep. A bump: no sound, just the vibration (done by the dash).
+        if (!why.startsWith("Bump")) try { tone?.startTone(ToneGenerator.TONE_PROP_ACK, 400) } catch (_: Exception) {}
         main.post { DashCam.listener?.onClipSaved(if (DashCam.recording) "$why – ready in Clips in 20 seconds" else why) }
     }
 
