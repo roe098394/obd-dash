@@ -51,6 +51,9 @@ class RustyView(context: Context) : FrameLayout(context) {
         addView(glow, LayoutParams(0, 0, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
 
         image.scaleType = ImageView.ScaleType.FIT_END
+        // Rusty's picture/animation is switched off: the spot stays tappable (tap = talk to him,
+        // hold = his settings), and his speech bubble, status line and coloured glow still show.
+        if (!SHOW_RUSTY) image.visibility = GONE
         addView(image, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         bubble.apply {
@@ -110,6 +113,7 @@ class RustyView(context: Context) : FrameLayout(context) {
     fun play(c: Clip) {
         if (c.res == currentRes) return
         currentRes = c.res
+        if (!SHOW_RUSTY) return   // nothing to draw (saves decoding and animating the clips)
         cache[c.res]?.let { show(it); return }
         val res = c.res
         loader.execute {
@@ -180,6 +184,8 @@ class RustyView(context: Context) : FrameLayout(context) {
     }
 
     companion object {
+        /** Mark asked for Rusty's animation to be taken off the dash. Set true to bring him back. */
+        const val SHOW_RUSTY = false
         /** Width / height of the Rusty clips. */
         private const val IMAGE_ASPECT = 491f / 400f
     }
