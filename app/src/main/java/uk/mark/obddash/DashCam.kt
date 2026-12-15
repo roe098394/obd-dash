@@ -152,6 +152,8 @@ class DashCamService : Service(), SensorEventListener {
     private var session: CameraCaptureSession? = null
     private var recorder: MediaRecorder? = null
     private var previewReader: ImageReader? = null
+    /** Draws the camera + data strip into the recorder (null = recording straight, no strip). */
+    @Volatile private var gl: OverlayGl? = null
     private var opening = false
     private var paused = false
 
@@ -319,9 +321,9 @@ class DashCamService : Service(), SensorEventListener {
             ?: Size(1280, 720)
         cleanUp()
         if (!freeSpaceOk()) { setStatus("Phone full – clear some clips"); return }
-        val rec = try { prepareRecorder(size) } catch (e: Exception) {
-            setStatus("Recorder wouldn't start"); return
-        }
+        val outs = setupOutputs(size) ?: run { setStatus("Recorder wouldn't start"); return }
+        val rec = outs.first
+        val camSurface = outs.second
         recorder = rec
         val pr = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2)
         pr.setOnImageAvailableListener({ r -> onPreviewFrame(r) }, bg)
@@ -332,7 +334,7 @@ class DashCamService : Service(), SensorEventListener {
                 override fun onOpened(cam: CameraDevice) {
                     opening = false
                     camera = cam
-                    startSession(cam, rec, pr)
+                    startSession(cam, rec, camSurface, pr)
                 }
                 override fun onDisconnected(cam: CameraDevice) {
                     opening = false; cam.close(); camera = null
@@ -354,15 +356,43 @@ class DashCamService : Service(), SensorEventListener {
         }
     }
 
-    private fun prepareRecorder(size: Size): MediaRecorder {
+    /**
+     * The recorder, plus the surface the camera should draw into. Normally that's [OverlayGl], which turns
+     * the picture upright and burns the data strip in; if this phone's GL won't do it, the camera records
+     * straight into the recorder (no strip, rotation flag instead).
+     */
+    private fun setupOutputs(size: Size): Pair<MediaRecorder, android.view.Surface>? {
+        val rot = rotation()
+        val ow = if (rot % 180 == 0) size.width else size.height
+        val oh = if (rot % 180 == 0) size.height else size.width
+        try {
+            val r = prepareRecorder(ow, oh, 0)
+            try {
+                val g = OverlayGl(r.surface, ow, oh, size.width, size.height, rot)
+                g.start()
+                gl = g
+                return r to g.cameraSurface
+            } catch (e: Throwable) {
+                try { r.reset(); r.release() } catch (_: Exception) {}
+                curFile?.delete()
+            }
+        } catch (_: Exception) { curFile?.delete() }
+        gl = null
+        return try {
+            val r = prepareRecorder(size.width, size.height, rot)
+            r to r.surface
+        } catch (_: Exception) { null }
+    }
+
+    private fun prepareRecorder(w: Int, h: Int, hint: Int): MediaRecorder {
         val rec = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
         rec.setVideoSource(MediaRecorder.VideoSource.SURFACE)
         rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
         rec.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-        rec.setVideoSize(size.width, size.height)
+        rec.setVideoSize(w, h)
         rec.setVideoFrameRate(30)
         rec.setVideoEncodingBitRate(DashCam.BITRATE)
-        rec.setOrientationHint(rotation())
+        rec.setOrientationHint(hint)
         // Clips are cut by size (= about CLIP_SECONDS), which lets the recorder carry straight on into the next file.
         rec.setMaxFileSize(DashCam.BITRATE / 8L * DashCam.CLIP_SECONDS)
         val f = newFile()
@@ -382,15 +412,15 @@ class DashCamService : Service(), SensorEventListener {
         return rec
     }
 
-    private fun startSession(cam: CameraDevice, rec: MediaRecorder, pr: ImageReader) {
+    private fun startSession(cam: CameraDevice, rec: MediaRecorder, camSurface: android.view.Surface, pr: ImageReader) {
         try {
             @Suppress("DEPRECATION")
-            cam.createCaptureSession(listOf(rec.surface, pr.surface), object : CameraCaptureSession.StateCallback() {
+            cam.createCaptureSession(listOf(camSurface, pr.surface), object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
                     session = s
                     try {
                         val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                            addTarget(rec.surface)
+                            addTarget(camSurface)
                             addTarget(pr.surface)
                             set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                             set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
@@ -398,6 +428,7 @@ class DashCamService : Service(), SensorEventListener {
                         }
                         s.setRepeatingRequest(req.build(), null, bg)
                         rec.start()
+                        gl?.encoding = true
                         segStart = SystemClock.elapsedRealtime()
                         openSrt()
                         DashCam.recording = true
@@ -442,6 +473,7 @@ class DashCamService : Service(), SensorEventListener {
         session = null
         val f = curFile
         var ok = false
+        gl?.encoding = false
         try { if (wasRecording) { recorder?.stop(); ok = true } } catch (_: Exception) {}
         releaseRecorder()
         try { camera?.close() } catch (_: Exception) {}
@@ -462,6 +494,8 @@ class DashCamService : Service(), SensorEventListener {
     }
 
     private fun releaseRecorder() {
+        try { gl?.release() } catch (_: Exception) {}
+        gl = null
         try { recorder?.reset() } catch (_: Exception) {}
         try { recorder?.release() } catch (_: Exception) {}
         recorder = null
@@ -556,9 +590,51 @@ class DashCamService : Service(), SensorEventListener {
 
     private val tick = object : Runnable {
         override fun run() {
-            bg?.post { if (DashCam.recording) writeSrt(); evaluate() }
+            bg?.post {
+                if (DashCam.recording) { writeSrt(); gl?.let { g -> try { g.setOverlay(dataStrip(g.outW, g.outH)) } catch (_: Exception) {} } }
+                evaluate()
+            }
             main.postDelayed(this, 1_000)
         }
+    }
+
+    /** The line burned into the bottom of the video. */
+    private fun dataLine(): String {
+        val time = SimpleDateFormat("dd/MM/yyyy  HH:mm:ss", Locale.UK).format(Date())
+        val mph = Places.mphNow() ?: DashCam.gpsMph
+        val l = lastLoc
+        return buildString {
+            append(time)
+            if (mph != null) append("    $mph mph")
+            Places.limitMph?.let { append(" ($it limit)") }
+            if (CarState.connected) {
+                CarState.rpm?.let { append("    $it rpm") }
+                CarState.coolantC?.let { append("    ${it}\u00B0C") }
+            }
+            if (l != null && SystemClock.elapsedRealtime() - l.elapsedRealtimeNanos / 1_000_000 < 10_000)
+                append(String.format(Locale.UK, "    %.5f, %.5f", l.latitude, l.longitude))
+            append("    C1")
+        }
+    }
+
+    private val stripPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+        setShadowLayer(3f, 0f, 0f, android.graphics.Color.BLACK)
+    }
+
+    private fun dataStrip(w: Int, h: Int): Bitmap {
+        val sh = (minOf(w, h) / 18).coerceAtLeast(32)
+        val b = Bitmap.createBitmap(w, sh, Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(b)
+        c.drawColor(0x99000000.toInt())
+        val text = dataLine()
+        var size = sh * 0.6f
+        stripPaint.textSize = size
+        while (stripPaint.measureText(text) > w - sh && size > 10f) { size -= 1f; stripPaint.textSize = size }
+        val y = sh / 2f - (stripPaint.ascent() + stripPaint.descent()) / 2f
+        c.drawText(text, sh / 2f, y, stripPaint)
+        return b
     }
 
     private fun writeSrt() {
