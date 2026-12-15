@@ -394,9 +394,22 @@ class DashCamService : Service(), SensorEventListener {
 
     private fun saveNow(why: String) {
         lastDone?.let { if (it.exists() && it.parentFile?.name == "loop") moveToSaved(it) }
-        if (DashCam.recording) lockCurrent = true
+        if (DashCam.recording) {
+            lockCurrent = true
+            // Don't wait up to 3 minutes for this clip to end: record 20 s more (what happens next),
+            // then finish it so it lands in Saved straight away, and carry on in a new clip.
+            bg?.removeCallbacks(finishLocked)
+            bg?.postDelayed(finishLocked, 20_000)
+        }
         try { tone?.startTone(ToneGenerator.TONE_PROP_ACK, 400) } catch (_: Exception) {}
-        main.post { DashCam.listener?.onClipSaved(why) }
+        main.post { DashCam.listener?.onClipSaved(if (DashCam.recording) "$why – ready in Clips in 20 seconds" else why) }
+    }
+
+    private val finishLocked = Runnable {
+        if (lockCurrent && DashCam.recording) {
+            stopRecording()
+            if (Power.charging(this) && !paused) startRecording()
+        }
     }
 
     private fun moveToSaved(f: File) {
