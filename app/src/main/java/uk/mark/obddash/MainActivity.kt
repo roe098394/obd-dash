@@ -144,6 +144,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
     private var scanner: AddressScanner? = null
     private lateinit var camButton: Button
     private lateinit var speedText: TextView
+    private lateinit var tempText: TextView
     private var camPage: android.widget.FrameLayout? = null
     private var camImage: android.widget.ImageView? = null
     private var camInfo: TextView? = null
@@ -2329,6 +2330,19 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
                 else -> Color.WHITE
             }
         )
+        if (::tempText.isInitialized) {
+            val t = i.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            if (t == Int.MIN_VALUE) tempText.text = ""
+            else {
+                val c = t / 10f
+                tempText.text = "\uD83C\uDF21" + Math.round(c) + "\u00B0C"
+                tempText.setTextColor(when {
+                    c >= DashCam.HOT_C -> GaugeView.RED
+                    c >= DashCam.COOL_C -> Look.AMBER
+                    else -> Color.WHITE
+                })
+            }
+        }
     }
 
     /** Battery events don't come often, so the current is re-read every clock tick. */
@@ -2759,6 +2773,14 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             text = "--%"
         }
         bar.addView(batteryText)
+        // Phone temperature (battery sensor): amber from 40°C, red from 45°C when the dash cam pauses.
+        tempText = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, dp(14f), 0)
+        }
+        bar.addView(tempText)
         xmasText = TextView(this).apply {
             setTextColor(Color.rgb(255, 80, 80))
             textSize = 20f
