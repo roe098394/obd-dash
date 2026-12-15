@@ -3227,33 +3227,43 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
 
     private fun dashCamSettings() {
         val on = DashCam.isOn(this)
+        val flip = DashCam.flipped(this)
+        val saved = DashCam.savedFiles(this).size
         AlertDialog.Builder(this)
-            .setTitle("Dash cam")
-            .setMessage(
-                "Records the back camera in 1080p while the car is on, in 3-minute clips. " +
-                "Loop: ${gb(DashCam.loopBytes(this))} of ${gb(DashCam.LOOP_LIMIT_BYTES)} GB, oldest deleted first. " +
-                "A big bump or the Save clip button keeps the clip for good (${DashCam.savedFiles(this).size} saved).\n\n" +
-                "Now: ${DashCam.status}")
-            .setNeutralButton("Delete saved clips") { _, _ ->
-                val n = DashCam.savedFiles(this).size
-                if (n == 0) { statusText.text = "No saved clips"; return@setNeutralButton }
-                askDeleteCode("Delete all $n saved clips?") {
-                    DashCam.savedFiles(this).forEach { deleteClip(it, quiet = true) }
-                    statusText.text = "Deleted $n saved clips"
+            .setTitle("Dash cam – " + if (on) DashCam.status else "off")
+            .setItems(arrayOf(
+                if (on) "Turn dash cam OFF" else "Turn dash cam ON",
+                "Picture: " + (if (flip) "turned round" else "normal") + " (tap to flip it the other way up)",
+                "Delete saved clips ($saved)",
+                "Loop: ${gb(DashCam.loopBytes(this))} of ${gb(DashCam.LOOP_LIMIT_BYTES)} GB, oldest deleted first",
+            )) { _, i ->
+                when (i) {
+                    0 -> {
+                        prefs.edit().putBoolean(DashCam.KEY_ON, !on).apply()
+                        if (on) {
+                            DashCam.stop(this)
+                            statusText.text = "Dash cam off"
+                        } else if (!DashCam.hasCamera(this)) {
+                            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA_DASH)
+                        } else {
+                            DashCam.start(this)
+                            statusText.text = "Dash cam on"
+                        }
+                        updateCamButton()
+                    }
+                    1 -> {
+                        prefs.edit().putBoolean(DashCam.KEY_FLIP, !flip).apply()
+                        DashCam.restart(this)
+                        statusText.text = if (!flip) "Dash cam picture flipped round" else "Dash cam picture back to normal"
+                    }
+                    2 -> {
+                        if (saved == 0) { statusText.text = "No saved clips"; return@setItems }
+                        askDeleteCode("Delete all $saved saved clips?") {
+                            DashCam.savedFiles(this).forEach { deleteClip(it, quiet = true) }
+                            statusText.text = "Deleted $saved saved clips"
+                        }
+                    }
                 }
-            }
-            .setPositiveButton(if (on) "Turn off" else "Turn on") { _, _ ->
-                prefs.edit().putBoolean(DashCam.KEY_ON, !on).apply()
-                if (on) {
-                    DashCam.stop(this)
-                    statusText.text = "Dash cam off"
-                } else if (!DashCam.hasCamera(this)) {
-                    requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA_DASH)
-                } else {
-                    DashCam.start(this)
-                    statusText.text = "Dash cam on"
-                }
-                updateCamButton()
             }
             .setNegativeButton("Close", null)
             .show()

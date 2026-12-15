@@ -95,6 +95,13 @@ object DashCam {
     @Volatile var previewWanted = false
     @Volatile var listener: Listener? = null
 
+    const val KEY_FLIP = "dashcamFlip"
+    /** Picture turned the other way up (set in Setup, for if the auto-rotate gets it upside down). */
+    fun flipped(ctx: Context) =
+        ctx.getSharedPreferences("dash", Context.MODE_PRIVATE).getBoolean(KEY_FLIP, false)
+    /** Start a new clip (e.g. after flipping the picture, which only applies from the next clip). */
+    fun restart(ctx: Context) = send(ctx, DashCamService.ACTION_RESTART)
+
     fun isOn(ctx: Context) =
         ctx.getSharedPreferences("dash", Context.MODE_PRIVATE).getBoolean(KEY_ON, true)
 
@@ -185,6 +192,7 @@ class DashCamService : Service(), SensorEventListener {
             ACTION_SAVE -> bg?.post { saveNow("Clip saved") }
             ACTION_PAUSE -> { paused = true; bg?.post { stopRecording() } }
             ACTION_RESUME -> { paused = false; bg?.post { evaluate() } }
+            ACTION_RESTART -> bg?.post { if (DashCam.recording) { stopRecording(); retryAt = 0L }; evaluate() }
             else -> bg?.post { evaluate() }
         }
         return START_STICKY
@@ -279,13 +287,14 @@ class DashCamService : Service(), SensorEventListener {
     /** Which way up the phone is (0/90/180/270), from gravity. */
     private fun deviceDeg(): Int {
         if (sqrt(gx * gx + gy * gy) < 3f) return 90   // lying flat: guess landscape
-        var o = 90 - Math.toDegrees(atan2(-gx.toDouble(), gy.toDouble())).roundToInt()
+        // Same maths as Android's OrientationEventListener (0 = upright, 90 = turned clockwise…).
+        var o = 90 - Math.toDegrees(atan2(gy.toDouble(), -gx.toDouble())).roundToInt()
         while (o >= 360) o -= 360
         while (o < 0) o += 360
         return ((o + 45) / 90 % 4) * 90
     }
 
-    private fun rotation() = (sensorDeg + deviceDeg()) % 360
+    private fun rotation() = (sensorDeg + deviceDeg() + if (DashCam.flipped(this)) 180 else 0) % 360
 
     @SuppressLint("MissingPermission")
     private fun startRecording() {
@@ -676,6 +685,7 @@ class DashCamService : Service(), SensorEventListener {
         const val ACTION_SAVE = "uk.mark.obddash.dashcam.SAVE"
         const val ACTION_PAUSE = "uk.mark.obddash.dashcam.PAUSE"
         const val ACTION_RESUME = "uk.mark.obddash.dashcam.RESUME"
+        const val ACTION_RESTART = "uk.mark.obddash.dashcam.RESTART"
         private const val CHANNEL = "dashcam"
         private const val NOTE_ID = 8
         /** Power gone for less than this = the engine cranking, not the car switched off. */
