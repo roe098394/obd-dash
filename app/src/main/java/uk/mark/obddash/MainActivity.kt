@@ -541,7 +541,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         if (scanner?.isRunning == true) {
             scanner?.stop()
             scanEnded()
-            say("Scan stopped.")
+            scanBeep(false)
             return
         }
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -557,7 +557,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
                 scanEnded()
                 beeper?.let { b -> try { b.stop(); b.reloadStaticData(); b.play() } catch (_: Exception) {} }
                 statusText.text = "Address: $query"
-                say(if (postcodeOnly) "Only got the postcode. $spoken. Opening Maps." else "Got it. $spoken. Opening Maps.")
+                // Beeps only, no talking: the double beep above = got it.
                 navigateTo(query)
             }
             override fun onLooking(seesText: Boolean) {
@@ -570,7 +570,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             override fun onGaveUp(why: String) {
                 scanEnded()
                 statusText.text = "Scan: $why"
-                say("$why. Give it another go.")
+                scanBeep(false)
             }
         }).also { scanner = it }
         // Keep the screen (and camera) on even when he unplugs the phone to point it.
@@ -581,7 +581,15 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         if (camBusy) uiHandler.postDelayed({ s.start() }, 1_500) else s.start()
         scanButton.text = "Stop"
         statusText.text = "Scanning – point the camera at the address"
-        say("Point me at the address.")
+        scanBeep(true)
+    }
+
+    /** Short high beep = scanning started, long low one = stopped / gave up. */
+    private fun scanBeep(start: Boolean) {
+        try {
+            if (start) scanTicker?.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 200)
+            else scanTicker?.startTone(android.media.ToneGenerator.TONE_CDMA_LOW_L, 700)
+        } catch (_: Exception) {}
     }
 
     private fun scanEnded() {

@@ -71,6 +71,8 @@ class AddressScanner(
         frame = 0
         goodRotation = -1
         streetCandidate = null
+        gotPostcode = null
+        houseSeen.clear()
         thread = HandlerThread("address-scan").also { it.start() }
         bg = Handler(thread!!.looper)
         orientation = object : OrientationEventListener(ctx) {
@@ -170,28 +172,56 @@ class AddressScanner(
         return (frame % 4) * 90
     }
 
+    /** Postcode we've got, waiting a few seconds more for the house number + street to be read too. */
+    private var gotPostcode: String? = null
+    private var gotPostcodeAt = 0L
+    /** House/street lines seen while scanning, with how many times each was read. */
+    private val houseSeen = LinkedHashMap<String, Int>()
+
+    /** A "12 Something Road" or "Flat 3, 12 Something" line – not a time, price or distance. */
+    private fun houseLine(line: String): String? {
+        val t = line.replace(POSTCODE_LOOSE, " ").trim(' ', ',', '.', '-')
+        if (t.length !in 4..80) return null
+        if (STREET.containsMatchIn(t)) return t
+        if (!HOUSE_START.containsMatchIn(t)) return null
+        if (NOT_HOUSE.containsMatchIn(t)) return null
+        // Needs a proper word after the number (a street name), not just "12" or "12 min".
+        return t.takeIf { Regex("""\d{1,4}[A-Za-z]?,?\s+[A-Za-z']{3,}""").containsMatchIn(it) }
+    }
+
+    private fun bestHouse(): String? {
+        // Prefer a line with a street word (Road, Gardens…), then whichever was read most often.
+        return houseSeen.entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { STREET.containsMatchIn(it.key) }
+            .thenByDescending { it.value }).firstOrNull()?.key
+    }
+
     private fun checkLines(lines: List<String>) {
-        // 1) A postcode anywhere: best case.
-        for ((i, line) in lines.withIndex()) {
-            val pc = findPostcode(line) ?: continue
-            val rest = line.replace(POSTCODE_LOOSE, " ").trim(' ', ',', '.', '-')
-            val house = when {
-                HOUSE_START.containsMatchIn(rest) -> rest
-                else -> (i - 1 downTo maxOf(0, i - 3)).map { lines[it] }.firstOrNull { HOUSE_START.containsMatchIn(it) }
+        for (l in lines) houseLine(l)?.let { h -> houseSeen[h] = (houseSeen[h] ?: 0) + 1 }
+        val now = SystemClock.elapsedRealtime()
+        // 1) A postcode: don't stop at that – keep reading for the house number and street.
+        if (gotPostcode == null) {
+            for (line in lines) {
+                val pc = findPostcode(line) ?: continue
+                gotPostcode = pc
+                gotPostcodeAt = now
+                break
             }
-            val houseClean = house?.trim(' ', ',', '.')?.takeIf { it.length in 3..80 }
-            val query = if (houseClean != null) "$houseClean, $pc" else pc
-            val spoken = (if (houseClean != null) "$houseClean, " else "") + sayPostcode(pc)
-            finish { listener.onAddress(query, spoken, houseClean == null) }
+        }
+        val pc = gotPostcode
+        if (pc != null) {
+            val house = bestHouse()
+            val sure = house != null && ((houseSeen[house] ?: 0) >= 2 || STREET.containsMatchIn(house))
+            // Got both (or waited long enough for the street): done.
+            if (sure || now - gotPostcodeAt > POSTCODE_WAIT_MS) {
+                val query = if (house != null) "$house, $pc" else pc
+                val spoken = (if (house != null) "$house, " else "") + sayPostcode(pc)
+                finish { listener.onAddress(query, spoken, house == null) }
+            }
             return
         }
-        // 2) No postcode showing (Uber often leaves it off): "12 Thorntree Gardens" read twice the same.
-        val street = lines.firstOrNull { STREET.containsMatchIn(it) }?.trim(' ', ',', '.')
-        if (street != null) {
-            if (street.equals(streetCandidate, ignoreCase = true)) {
-                finish { listener.onAddress(street, street, false) }
-            } else streetCandidate = street
-        }
+        // 2) No postcode showing (Uber often leaves it off): a street line read three times the same.
+        val street = houseSeen.entries.filter { STREET.containsMatchIn(it.key) && it.value >= 3 }.maxByOrNull { it.value }?.key
+        if (street != null) finish { listener.onAddress(street, street, false) }
     }
 
     private val lookingTick = object : Runnable {
@@ -244,7 +274,11 @@ class AddressScanner(
         @Volatile var active = false
             private set
 
-        const val TIMEOUT_MS = 90_000L
+        const val TIMEOUT_MS = 180_000L
+        /** After the postcode, how long to keep looking for the house number + street. */
+        const val POSTCODE_WAIT_MS = 8_000L
+        /** Lines that start with a number but aren't addresses: times, distances, prices, counts. */
+        private val NOT_HOUSE = Regex("""^\d{1,4}\s*(min|mins|minutes|mi|miles|km|items?|orders?|x|am|pm|%|:)|^\d{1,2}:\d{2}""", RegexOption.IGNORE_CASE)
 
         // Postcode as OCR sees it: allows O/I/S where a digit should be, fixed up afterwards.
         private val POSTCODE_LOOSE = Regex("""\b([A-Z]{1,2}[0-9OIS][A-Z0-9]?)\s?([0-9OIS][A-Z0-9]{2})\b""", RegexOption.IGNORE_CASE)
