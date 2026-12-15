@@ -32,7 +32,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class MainActivity : Activity(), ObdConnection.Listener {
+class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
 
     private lateinit var tempGauge: CoolantBarView
     private lateinit var rpmGauge: GaugeView
@@ -142,6 +142,12 @@ class MainActivity : Activity(), ObdConnection.Listener {
     private lateinit var turboButton: Button
     private lateinit var scanButton: Button
     private var scanner: AddressScanner? = null
+    private lateinit var camButton: Button
+    private lateinit var speedText: TextView
+    private var camPage: android.widget.FrameLayout? = null
+    private var camImage: android.widget.ImageView? = null
+    private var camInfo: TextView? = null
+    private var clipView: android.widget.FrameLayout? = null
     private val scanTicker by lazy {
         try { android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 100) } catch (_: Exception) { null }
     }
@@ -225,6 +231,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
         // Keep the whole app running (dongle, warnings, beeps) when the phone locks or the dash is behind Maps.
         DashService.start(this)
+        // Dash cam: records the back camera while the car's on (asks for the camera first time).
+        DashCam.listener = this
+        DashCam.start(this)
+        uiHandler.post(camTick)
 
         updater = Updater(this)
         val filter = IntentFilter(Updater.ACTION_INSTALL)
@@ -236,6 +246,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         val ask = ArrayList<String>()
         if (needBt) ask.add(Manifest.permission.BLUETOOTH_CONNECT)
+        if (DashCam.isOn(this) && !DashCam.hasCamera(this)) ask.add(Manifest.permission.CAMERA)
         if (!Places.hasPermission(this)) {
             ask.add(Manifest.permission.ACCESS_FINE_LOCATION)
             ask.add(Manifest.permission.ACCESS_COARSE_LOCATION)
@@ -248,6 +259,11 @@ class MainActivity : Activity(), ObdConnection.Listener {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == Rusty.REQ_MIC) {
             if (::rusty.isInitialized) rusty.onMicPermission(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
+            return
+        }
+        if (requestCode == REQ_CAMERA_DASH) {
+            if (DashCam.hasCamera(this)) { DashCam.start(this); showCamPage() }
+            else statusText.text = "The dash cam needs the camera – allow it for C1 Dash"
             return
         }
         if (requestCode == REQ_CAMERA) {
@@ -271,6 +287,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
             else statusText.text = "Bluetooth permission is needed to talk to the dongle"
         }
         checkPlaces()
+        DashCam.start(this)
     }
 
     override fun onResume() {
@@ -283,6 +300,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         updateVoiceButton()
         reviveListener()
         if (::rusty.isInitialized) rusty.onResume()
+        DashCam.start(this)
     }
 
     override fun onPause() {
@@ -296,6 +314,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
     }
 
     override fun onDestroy() {
+        uiHandler.removeCallbacks(camTick)
+        if (DashCam.listener === this) DashCam.listener = null
+        DashCam.previewWanted = false
+        DashCam.stop(this)
         scanner?.close(); scanner = null
         scanTicker?.release()
         if (::rusty.isInitialized) rusty.onDestroy()
@@ -553,7 +575,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
         }).also { scanner = it }
         // Keep the screen (and camera) on even when he unplugs the phone to point it.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        s.start()
+        // The dash cam lets go of the camera while scanning, and picks up again after.
+        val camBusy = DashCam.recording
+        DashCam.pause(this)
+        if (camBusy) uiHandler.postDelayed({ s.start() }, 1_500) else s.start()
         scanButton.text = "Stop"
         statusText.text = "Scanning – point the camera at the address"
         say("Point me at the address.")
@@ -561,6 +586,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
 
     private fun scanEnded() {
         scanButton.text = "Scan"
+        DashCam.resume(this)
         if (!isCharging()) {
             // Still unplugged: back to the usual battery saving once he's had time to plug in.
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1315,6 +1341,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                     (if (!Places.hasPermission(this)) " (location not allowed)" else ""),
                 "Cheapest fuel (Fuel Finder): " + if (FuelPrices.hasKey(prefs)) FuelPrices.status else "tap to set up",
                 "Fault codes (engine light)",
+                "Dash cam: " + if (!DashCam.isOn(this)) "OFF (tap to turn on)" else "ON – " + DashCam.status,
             )) { _, i ->
                 when (i) {
                     0 -> pickDevice()
@@ -1343,6 +1370,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                     }
                     13 -> fuelFinderSettings()
                     14 -> { if (connected) obd?.requestCodes() else statusText.text = "Not connected to the car yet" }
+                    15 -> dashCamSettings()
                     11 -> if (!Power.canDimAll(this)) {
                         prefs.edit().putBoolean(Power.KEY_DIM_ALL, true).apply()
                         statusText.text = "Turn on \"Allow modifying system settings\" for C1 Dash, then come back"
@@ -2244,6 +2272,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
                 // dongle a few seconds to power up, then start completely fresh – the same thing
                 // picking it by hand in Settings does, which was the only thing that worked.
                 obd?.kick()
+                DashCam.start(this@MainActivity)
                 uiHandler.postDelayed({ if (!connected && prefs.getString("device", null) != null) startObd() }, 4_000)
                 // Radio was on when he left: bring it back once any waiting voice notes have
                 // played (they hold for 20 s after the car starts, so wait at least that long).
@@ -2693,6 +2722,13 @@ class MainActivity : Activity(), ObdConnection.Listener {
             setOnClickListener { roadMenu() }
         }
         bar.addView(limitText, LinearLayout.LayoutParams(dp(42f), dp(42f)).apply { rightMargin = dp(12f) })
+        speedText = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, dp(12f), 0)
+        }
+        bar.addView(speedText)
         showLimit()
         batteryText = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -2719,6 +2755,10 @@ class MainActivity : Activity(), ObdConnection.Listener {
         // Point the phone's camera at the address on the iPhone -> Google Maps.
         scanButton = button("Scan") { scanPressed() }
         bar.addView(scanButton)
+        // Dash cam: tap for the live view and clips, hold to save the clip.
+        camButton = button("Cam") { showCamPage() }
+        camButton.setOnLongClickListener { saveClipPressed(); true }
+        bar.addView(camButton)
         voiceButton = button("Voice") { voiceSettings() }
         bar.addView(voiceButton)
         radioButton = button("Radio") { radioPressed() }
@@ -2847,6 +2887,190 @@ class MainActivity : Activity(), ObdConnection.Listener {
             ).apply { setMargins(dp(4f), dp(4f), dp(4f), dp(4f)) }
         }
 
+    // ---------- Dash cam ----------
+
+    private val camTick = object : Runnable {
+        override fun run() {
+            if (::speedText.isInitialized) {
+                val mph = Places.mphNow() ?: DashCam.gpsMph
+                speedText.text = if (mph != null) "$mph mph" else ""
+            }
+            updateCamButton()
+            updateCamInfo()
+            uiHandler.postDelayed(this, 1_000)
+        }
+    }
+
+    private fun updateCamButton() {
+        if (!::camButton.isInitialized) return
+        val rec = DashCam.recording
+        camButton.text = if (rec) "● Cam" else "Cam"
+        camButton.setTextColor(if (rec) Color.rgb(255, 70, 70) else Color.WHITE)
+    }
+
+    override fun onDashCamStatus() {
+        updateCamButton()
+        updateCamInfo()
+    }
+
+    override fun onClipSaved(why: String) {
+        statusText.text = why
+        say(why)
+    }
+
+    override fun onPreview(bmp: android.graphics.Bitmap) {
+        camImage?.setImageBitmap(bmp)
+    }
+
+    private fun saveClipPressed() {
+        if (!DashCam.isOn(this)) { statusText.text = "Dash cam is off – turn it on in Setup"; return }
+        DashCam.saveClip(this)
+    }
+
+    private fun gb(bytes: Long) = String.format(Locale.UK, "%.1f", bytes / 1_073_741_824.0)
+
+    private fun updateCamInfo() {
+        val info = camInfo ?: return
+        val mph = Places.mphNow() ?: DashCam.gpsMph
+        info.text = buildString {
+            append(if (DashCam.recording) "● REC" else DashCam.status)
+            append("    Loop ${gb(DashCam.loopBytes(this@MainActivity))} of ${gb(DashCam.LOOP_LIMIT_BYTES)} GB")
+            append("    ${DashCam.savedFiles(this@MainActivity).size} saved")
+            if (mph != null) append("    $mph mph")
+        }
+        info.setTextColor(if (DashCam.recording) Color.rgb(255, 90, 90) else Color.WHITE)
+    }
+
+    private fun showCamPage() {
+        if (!DashCam.isOn(this)) { statusText.text = "Dash cam is off – turn it on in Setup"; return }
+        if (!DashCam.hasCamera(this)) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA_DASH)
+            return
+        }
+        DashCam.start(this)
+        hideCamPage()
+        val match = android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+        val box = android.widget.FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isClickable = true
+        }
+        val img = android.widget.ImageView(this).apply { scaleType = android.widget.ImageView.ScaleType.FIT_CENTER }
+        box.addView(img, android.widget.FrameLayout.LayoutParams(match, match))
+        val info = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setShadowLayer(6f, 0f, 0f, Color.BLACK)
+            setBackgroundColor(Color.argb(120, 0, 0, 0))
+            setPadding(dp(14f), dp(8f), dp(14f), dp(8f))
+        }
+        box.addView(info, android.widget.FrameLayout.LayoutParams(
+            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.START).apply { setMargins(dp(12f), dp(12f), 0, 0) })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val save = button("Save clip") { saveClipPressed() }.apply {
+            textSize = 24f
+            setTextColor(Color.rgb(255, 90, 90))
+        }
+        val clips = button("Clips") { clipsMenu() }.apply { textSize = 24f }
+        val close = button("Close") { hideCamPage() }.apply { textSize = 24f }
+        for (b in listOf(save, clips, close)) {
+            row.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                setMargins(dp(6f), dp(6f), dp(6f), dp(6f))
+            })
+        }
+        box.addView(row, android.widget.FrameLayout.LayoutParams(match, dp(BAR_DP), Gravity.BOTTOM))
+        screenFrame.addView(box, android.widget.FrameLayout.LayoutParams(match, match))
+        camPage = box
+        camImage = img
+        camInfo = info
+        DashCam.previewWanted = true
+        updateCamInfo()
+        if (!DashCam.recording) statusText.text = "Dash cam: " + DashCam.status
+    }
+
+    private fun hideCamPage() {
+        DashCam.previewWanted = false
+        camPage?.let { screenFrame.removeView(it) }
+        camPage = null; camImage = null; camInfo = null
+    }
+
+    private fun clipLabel(f: java.io.File, saved: Boolean): String {
+        val n = f.name.removeSuffix(".mp4")
+        val when_ = try {
+            val d = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.UK).parse(n.take(19))
+            SimpleDateFormat("EEE d MMM  HH:mm", Locale.UK).format(d!!)
+        } catch (_: Exception) { n }
+        return (if (saved) "⭐ " else "") + when_ + "   (" + (f.length() / 1_048_576) + " MB)"
+    }
+
+    private fun clipsMenu() {
+        val saved = DashCam.savedFiles(this).reversed()
+        val loop = DashCam.loopFiles(this).reversed().take(15)
+        val files = saved + loop
+        if (files.isEmpty()) { statusText.text = "No clips yet"; return }
+        val labels = saved.map { clipLabel(it, true) } + loop.map { clipLabel(it, false) }
+        AlertDialog.Builder(this)
+            .setTitle("Clips (⭐ = saved)")
+            .setItems(labels.toTypedArray()) { _, i -> playClip(files[i]) }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun playClip(f: java.io.File) {
+        val mph = Places.mphNow() ?: DashCam.gpsMph
+        if (mph != null && mph > 3) { statusText.text = "Stop the car to watch clips"; say("Stop the car first."); return }
+        hideClip()
+        val match = android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+        val box = android.widget.FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isClickable = true
+        }
+        val player = android.widget.VideoView(this)
+        box.addView(player, android.widget.FrameLayout.LayoutParams(match, match, Gravity.CENTER))
+        val close = button("Close") { hideClip() }.apply { textSize = 24f }
+        box.addView(close, android.widget.FrameLayout.LayoutParams(dp(160f), dp(BAR_DP), Gravity.TOP or Gravity.END)
+            .apply { setMargins(0, dp(12f), dp(12f), 0) })
+        screenFrame.addView(box, android.widget.FrameLayout.LayoutParams(match, match))
+        clipView = box
+        player.setVideoPath(f.absolutePath)
+        player.setOnCompletionListener { hideClip() }
+        player.setOnErrorListener { _, _, _ -> statusText.text = "Couldn't play that clip"; hideClip(); true }
+        player.setOnClickListener { if (player.isPlaying) player.pause() else player.start() }
+        player.start()
+    }
+
+    private fun hideClip() {
+        clipView?.let { screenFrame.removeView(it) }
+        clipView = null
+    }
+
+    private fun dashCamSettings() {
+        val on = DashCam.isOn(this)
+        AlertDialog.Builder(this)
+            .setTitle("Dash cam")
+            .setMessage(
+                "Records the back camera in 1080p while the car is on, in 3-minute clips. " +
+                "Loop: ${gb(DashCam.loopBytes(this))} of ${gb(DashCam.LOOP_LIMIT_BYTES)} GB, oldest deleted first. " +
+                "A big bump or the Save clip button keeps the clip for good (${DashCam.savedFiles(this).size} saved).\n\n" +
+                "Now: ${DashCam.status}")
+            .setPositiveButton(if (on) "Turn off" else "Turn on") { _, _ ->
+                prefs.edit().putBoolean(DashCam.KEY_ON, !on).apply()
+                if (on) {
+                    DashCam.stop(this)
+                    statusText.text = "Dash cam off"
+                } else if (!DashCam.hasCamera(this)) {
+                    requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA_DASH)
+                } else {
+                    DashCam.start(this)
+                    statusText.text = "Dash cam on"
+                }
+                updateCamButton()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     @Suppress("DEPRECATION")
     private fun hideSystemBars() {
         window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
@@ -2870,6 +3094,7 @@ class MainActivity : Activity(), ObdConnection.Listener {
         const val WA_GREEN = 0xFF25D366.toInt()
         const val REQ_CONTACTS = 7341
         const val REQ_CAMERA = 7342
+        const val REQ_CAMERA_DASH = 7343
         const val KEY_LAURA_ID = "lauraWaDataId"
         const val KEY_LAURA_NAME = "lauraName"
         const val KEY_LAURA_LABEL = "lauraLabel"
