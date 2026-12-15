@@ -2736,6 +2736,12 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
 
         root.addView(top, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
+        // Clock, speed, battery, temperature and countdown sit on their own row above the buttons,
+        // so the buttons get the whole width of the screen and stay big enough to hit while driving.
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -2746,7 +2752,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(6f), 0, dp(10f), 0)
         }
-        bar.addView(clockText)
+        info.addView(clockText)
         limitText = TextView(this).apply {
             gravity = Gravity.CENTER
             setTextColor(Color.BLACK)
@@ -2756,14 +2762,14 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             visibility = View.GONE
             setOnClickListener { roadMenu() }
         }
-        bar.addView(limitText, LinearLayout.LayoutParams(dp(42f), dp(42f)).apply { rightMargin = dp(12f) })
+        info.addView(limitText, LinearLayout.LayoutParams(dp(42f), dp(42f)).apply { rightMargin = dp(12f) })
         speedText = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
             setPadding(0, 0, dp(12f), 0)
         }
-        bar.addView(speedText)
+        info.addView(speedText)
         showLimit()
         batteryText = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -2772,7 +2778,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             setPadding(0, 0, dp(14f), 0)
             text = "--%"
         }
-        bar.addView(batteryText)
+        info.addView(batteryText)
         // Phone temperature (battery sensor): amber from 40°C, red from 45°C when the dash cam pauses.
         tempText = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -2780,14 +2786,14 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             typeface = Typeface.DEFAULT_BOLD
             setPadding(0, 0, dp(14f), 0)
         }
-        bar.addView(tempText)
+        info.addView(tempText)
         xmasText = TextView(this).apply {
             setTextColor(Color.rgb(255, 80, 80))
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
             setPadding(0, 0, dp(14f), 0)
         }
-        bar.addView(xmasText)
+        info.addView(xmasText)
         statusText = TextView(this).apply {
             setTextColor(GaugeView.GREY)
             textSize = 15f
@@ -2830,6 +2836,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             }
         }
         // Taller bar so the buttons are easy to hit while driving.
+        root.addView(info, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(INFO_DP)))
         root.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(BAR_DP)))
 
         // Hotspot button sits in the top-left corner, over the empty corner of the rev dial.
@@ -2840,7 +2847,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         frame.addView(statusText, android.widget.FrameLayout.LayoutParams(
             android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
             android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START
-        ).apply { setMargins(dp(12f), 0, 0, dp(BAR_DP + 2f)) })
+        ).apply { setMargins(dp(12f), 0, 0, dp(BAR_DP + INFO_DP + 2f)) })
         hotspotButton = button("") { hotspotPressed() }
         wifiIcon = WifiIconDrawable(resources.displayMetrics.density)
         hotspotButton.setCompoundDrawablesWithIntrinsicBounds(wifiIcon, null, null, null)
@@ -3266,6 +3273,8 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         private const val KEY_RADIO_RESUME = "radioResume"
         /** Height of the bottom button bar – big enough to hit while driving. */
         const val BAR_DP = 80f
+        /** Row above the buttons with the clock, speed, battery and temperature. */
+        const val INFO_DP = 40f
         const val KM_TO_MI = 0.621371
         const val KEY_ROAD_ALERTS = "roadAlerts"
         const val CLAUDE_PKG = "com.anthropic.claude"
