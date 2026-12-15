@@ -598,23 +598,11 @@ class DashCamService : Service(), SensorEventListener {
         }
     }
 
-    /** The line burned into the bottom of the video. */
+    /** The line burned into the bottom of the video: just date, time and speed (GPS stays in the .srt). */
     private fun dataLine(): String {
         val time = SimpleDateFormat("dd/MM/yyyy  HH:mm:ss", Locale.UK).format(Date())
         val mph = Places.mphNow() ?: DashCam.gpsMph
-        val l = lastLoc
-        return buildString {
-            append(time)
-            if (mph != null) append("    $mph mph")
-            Places.limitMph?.let { append(" ($it limit)") }
-            if (CarState.connected) {
-                CarState.rpm?.let { append("    $it rpm") }
-                CarState.coolantC?.let { append("    ${it}\u00B0C") }
-            }
-            if (l != null && SystemClock.elapsedRealtime() - l.elapsedRealtimeNanos / 1_000_000 < 10_000)
-                append(String.format(Locale.UK, "    %.5f, %.5f", l.latitude, l.longitude))
-            append("    C1")
-        }
+        return if (mph != null) "$time    $mph mph" else time
     }
 
     private val stripPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
