@@ -72,7 +72,9 @@ object DashCam {
     const val BITRATE = 8_000_000
     const val CLIP_SECONDS = 180
     /** Knock / braking that saves the clip, in g, on top of gravity. */
-    const val CRASH_G = 1.6f
+    const val CRASH_G = 2.0f
+    /** …and it has to last this many readings in a row (~60 ms): a real knock, not the phone being put down. */
+    const val CRASH_SAMPLES = 3
     /** After power comes on, how long to wait for proof it's the car (movement, GPS speed or the dongle). */
     const val CONFIRM_MS = 5 * 60_000L
     /** Battery too hot: pause at HOT_C, carry on once back down to COOL_C. */
@@ -164,6 +166,7 @@ class DashCamService : Service(), SensorEventListener {
     private var sensorDeg = 90
     private var gx = 0f; private var gy = 9.8f; private var gz = 0f
     private var lastCrash = 0L
+    private var jolts = 0
     private var lastPreview = 0L
     private var lastLoc: Location? = null
     private var watching = false
@@ -587,7 +590,9 @@ class DashCamService : Service(), SensorEventListener {
         val g = sqrt(lx * lx + ly * ly + lz * lz) / SensorManager.GRAVITY_EARTH
         sumSq += (g * g).toDouble(); samples++
         val now = SystemClock.elapsedRealtime()
-        if (g > DashCam.CRASH_G && DashCam.recording && now - lastCrash > 30_000) {
+        // Putting the phone down or knocking it gives one sharp spike; a real bump keeps pushing for a moment.
+        jolts = if (g > DashCam.CRASH_G) jolts + 1 else 0
+        if (jolts >= DashCam.CRASH_SAMPLES && DashCam.recording && now - lastCrash > 30_000) {
             lastCrash = now
             saveNow("Bump detected – clip saved")
         }
