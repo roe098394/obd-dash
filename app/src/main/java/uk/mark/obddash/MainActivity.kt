@@ -3114,7 +3114,11 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             player.seekTo(if (d > 0) (player.currentPosition + 10_000).coerceAtMost(d - 500) else player.currentPosition + 10_000)
         }
         val close = button("Close") { hideClip() }
-        for (b in listOf(back, playPause, fwd, close)) {
+        val del = button("\uD83D\uDDD1 Delete") {
+            player.pause(); showPlaying()
+            askDeleteCode("Delete this clip?") { deleteClip(f); hideClip() }
+        }
+        for (b in listOf(back, playPause, fwd, del, close)) {
             b.textSize = 22f
             buttons.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
                 setMargins(dp(6f), dp(4f), dp(6f), dp(6f))
@@ -3159,6 +3163,39 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         if (camPage != null) DashCam.previewWanted = true
     }
 
+    /** Deleting clips needs the code (only its fingerprint is kept here, not the code itself). */
+    private fun askDeleteCode(title: String, then: () -> Unit) {
+        val box = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            hint = "Passcode"
+            textSize = 26f
+            gravity = Gravity.CENTER
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("Delete") { _, _ ->
+                val hash = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(box.text.toString().trim().toByteArray())
+                    .joinToString("") { String.format("%02x", it) }
+                if (hash == DELETE_CODE_SHA256) then()
+                else { statusText.text = "Wrong passcode – nothing deleted"; buzz(0, 600) }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun deleteClip(f: java.io.File, quiet: Boolean = false) {
+        // Not the clip that's being recorded right now.
+        if (DashCam.recording && f.parentFile?.name == "loop" && f == DashCam.loopFiles(this).lastOrNull()) {
+            statusText.text = "That clip is still recording – try again in a few minutes"
+            return
+        }
+        f.delete()
+        java.io.File(f.parentFile, f.name.removeSuffix(".mp4") + ".srt").delete()
+        if (!quiet) statusText.text = "Clip deleted"
+    }
+
     private fun dashCamSettings() {
         val on = DashCam.isOn(this)
         AlertDialog.Builder(this)
@@ -3168,6 +3205,14 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
                 "Loop: ${gb(DashCam.loopBytes(this))} of ${gb(DashCam.LOOP_LIMIT_BYTES)} GB, oldest deleted first. " +
                 "A big bump or the Save clip button keeps the clip for good (${DashCam.savedFiles(this).size} saved).\n\n" +
                 "Now: ${DashCam.status}")
+            .setNeutralButton("Delete saved clips") { _, _ ->
+                val n = DashCam.savedFiles(this).size
+                if (n == 0) { statusText.text = "No saved clips"; return@setNeutralButton }
+                askDeleteCode("Delete all $n saved clips?") {
+                    DashCam.savedFiles(this).forEach { deleteClip(it, quiet = true) }
+                    statusText.text = "Deleted $n saved clips"
+                }
+            }
             .setPositiveButton(if (on) "Turn off" else "Turn on") { _, _ ->
                 prefs.edit().putBoolean(DashCam.KEY_ON, !on).apply()
                 if (on) {
@@ -3209,6 +3254,8 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         const val REQ_CONTACTS = 7341
         const val REQ_CAMERA = 7342
         const val REQ_CAMERA_DASH = 7343
+        /** Passcode to delete dash cam clips, stored as its SHA-256 so it isn't readable in the code. */
+        const val DELETE_CODE_SHA256 = "0216172ac4c7b0905443f1e7928b8298b2b54e29e76a282e79e18362f14270d0"
         const val KEY_LAURA_ID = "lauraWaDataId"
         const val KEY_LAURA_NAME = "lauraName"
         const val KEY_LAURA_LABEL = "lauraLabel"
