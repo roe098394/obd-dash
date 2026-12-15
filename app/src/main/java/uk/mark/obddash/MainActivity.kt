@@ -3017,32 +3017,125 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             .show()
     }
 
+    private var clipPlayer: android.widget.VideoView? = null
+
+    private fun mmss(ms: Int): String { val t = ms / 1000; return String.format(Locale.UK, "%d:%02d", t / 60, t % 60) }
+
     private fun playClip(f: java.io.File) {
         val mph = Places.mphNow() ?: DashCam.gpsMph
         if (mph != null && mph > 3) { statusText.text = "Stop the car to watch clips"; say("Stop the car first."); return }
         hideClip()
+        DashCam.previewWanted = false     // no live view behind the player
         val match = android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+        val wrap = android.widget.FrameLayout.LayoutParams.WRAP_CONTENT
         val box = android.widget.FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             isClickable = true
         }
         val player = android.widget.VideoView(this)
         box.addView(player, android.widget.FrameLayout.LayoutParams(match, match, Gravity.CENTER))
-        val close = button("Close") { hideClip() }.apply { textSize = 24f }
-        box.addView(close, android.widget.FrameLayout.LayoutParams(dp(160f), dp(BAR_DP), Gravity.TOP or Gravity.END)
-            .apply { setMargins(0, dp(12f), dp(12f), 0) })
+
+        // Clip name + time along the top.
+        val title = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setShadowLayer(6f, 0f, 0f, Color.BLACK)
+            setBackgroundColor(Color.argb(120, 0, 0, 0))
+            setPadding(dp(14f), dp(8f), dp(14f), dp(8f))
+            text = clipLabel(f, f.parentFile?.name == "saved")
+        }
+        box.addView(title, android.widget.FrameLayout.LayoutParams(wrap, wrap, Gravity.TOP or Gravity.START)
+            .apply { setMargins(dp(12f), dp(12f), 0, 0) })
+
+        // Controls: position bar, then big buttons.
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.argb(150, 0, 0, 0))
+        }
+        val seekRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12f), dp(4f), dp(12f), 0)
+        }
+        val timeText = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            text = "0:00 / 0:00"
+        }
+        val seek = android.widget.SeekBar(this).apply {
+            setPadding(dp(16f), dp(10f), dp(16f), dp(10f))
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: android.widget.SeekBar, p: Int, fromUser: Boolean) {
+                    if (fromUser) { player.seekTo(p); timeText.text = mmss(p) + " / " + mmss(player.duration.coerceAtLeast(0)) }
+                }
+                override fun onStartTrackingTouch(sb: android.widget.SeekBar) {}
+                override fun onStopTrackingTouch(sb: android.widget.SeekBar) {}
+            })
+        }
+        seekRow.addView(seek, LinearLayout.LayoutParams(0, dp(48f), 1f))
+        seekRow.addView(timeText)
+        controls.addView(seekRow)
+
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        lateinit var playPause: Button
+        fun showPlaying() { playPause.text = if (player.isPlaying) "⏸ Pause" else "▶ Play" }
+        val back = button("⏪ 10s") {
+            player.seekTo((player.currentPosition - 10_000).coerceAtLeast(0))
+        }
+        playPause = button("⏸ Pause") {
+            if (player.isPlaying) player.pause() else player.start()
+            showPlaying()
+        }
+        val fwd = button("10s ⏩") {
+            val d = player.duration
+            player.seekTo(if (d > 0) (player.currentPosition + 10_000).coerceAtMost(d - 500) else player.currentPosition + 10_000)
+        }
+        val close = button("Close") { hideClip() }
+        for (b in listOf(back, playPause, fwd, close)) {
+            b.textSize = 22f
+            buttons.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                setMargins(dp(6f), dp(4f), dp(6f), dp(6f))
+            })
+        }
+        controls.addView(buttons, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(BAR_DP)))
+        box.addView(controls, android.widget.FrameLayout.LayoutParams(match, wrap, Gravity.BOTTOM))
+
         screenFrame.addView(box, android.widget.FrameLayout.LayoutParams(match, match))
         clipView = box
-        player.setVideoPath(f.absolutePath)
-        player.setOnCompletionListener { hideClip() }
+        clipPlayer = player
+
+        // Keep the bar and time moving while it plays.
+        val ticker = object : Runnable {
+            override fun run() {
+                if (clipPlayer !== player) return
+                val d = player.duration
+                if (d > 0) { seek.max = d; seek.progress = player.currentPosition }
+                timeText.text = mmss(player.currentPosition) + " / " + mmss(d.coerceAtLeast(0))
+                showPlaying()
+                uiHandler.postDelayed(this, 250)
+            }
+        }
+        player.setOnPreparedListener { mp ->
+            mp.isLooping = false
+            seek.max = mp.duration
+            player.start()
+            showPlaying()
+            uiHandler.post(ticker)
+        }
+        // At the end, stay on the last frame so it can be wound back – Close goes back.
+        player.setOnCompletionListener { showPlaying() }
         player.setOnErrorListener { _, _, _ -> statusText.text = "Couldn't play that clip"; hideClip(); true }
-        player.setOnClickListener { if (player.isPlaying) player.pause() else player.start() }
-        player.start()
+        player.setVideoPath(f.absolutePath)
     }
 
     private fun hideClip() {
+        try { clipPlayer?.stopPlayback() } catch (_: Exception) {}
+        clipPlayer = null
         clipView?.let { screenFrame.removeView(it) }
         clipView = null
+        if (camPage != null) DashCam.previewWanted = true
     }
 
     private fun dashCamSettings() {
