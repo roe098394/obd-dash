@@ -1432,19 +1432,22 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
     private fun showPrinter(s: Printer.Status?) {
         if (s == null) {
             // Can't reach it: keep showing the last print, greyed, rather than flickering.
-            if (printerText.visibility == View.VISIBLE) printerText.setTextColor(Color.GRAY)
+            if (printerText.visibility == View.VISIBLE) {
+                printerText.setTextColor(Color.GRAY)
+                printerText.compoundDrawables[0]?.setTint(Color.GRAY)
+            }
             return
         }
         val pct = Math.round(s.progress * 100)
         when (s.state) {
             "printing" -> {
-                printerText.text = if (s.warmingUp) "\uD83D\uDDA8 Warming up"
-                    else "\uD83D\uDDA8 $pct%" + (s.secondsLeft?.let { " · " + Printer.timeText(it) } ?: "")
+                printerText.text = if (s.warmingUp) "Warming up"
+                    else "$pct%" + (s.secondsLeft?.let { " · " + Printer.timeText(it) } ?: "")
                 printerText.setTextColor(Color.WHITE)
             }
-            "paused" -> { printerText.text = "\uD83D\uDDA8 $pct% paused"; printerText.setTextColor(Look.AMBER) }
-            "complete" -> { printerText.text = "\uD83D\uDDA8 Done \u2713"; printerText.setTextColor(Color.rgb(90, 220, 90)) }
-            "error" -> { printerText.text = "\uD83D\uDDA8 Failed"; printerText.setTextColor(GaugeView.RED) }
+            "paused" -> { printerText.text = "$pct% paused"; printerText.setTextColor(Look.AMBER) }
+            "complete" -> { printerText.text = "Done \u2713"; printerText.setTextColor(Color.rgb(90, 220, 90)) }
+            "error" -> { printerText.text = "Failed"; printerText.setTextColor(GaugeView.RED) }
             else -> printerText.text = ""
         }
         // Buzz once when a print finishes or fails (no talking); "Done"/"Failed" then shows for an hour.
@@ -1457,6 +1460,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         val show = s.state == "printing" || s.state == "paused" ||
             ((s.state == "complete" || s.state == "error") && recentEnd)
         printerText.visibility = if (show) View.VISIBLE else View.GONE
+        printerText.compoundDrawables[0]?.setTint(printerText.currentTextColor)
         printerWas = s.state
     }
 
@@ -2924,6 +2928,11 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             setPadding(0, 0, dp(14f), 0)
             visibility = View.GONE
             setOnClickListener { printerMenu() }
+            // Our own little 3D printer icon (there's no emoji for one), tinted to match the text.
+            val ic = context.getDrawable(R.drawable.ic_printer3d)?.mutate()
+            ic?.setBounds(0, 0, dp(22f), dp(22f))
+            setCompoundDrawables(ic, null, null, null)
+            compoundDrawablePadding = dp(6f)
         }
         info.addView(printerText)
         statusText = TextView(this).apply {

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Little Ender-style 3D printer: frame, gantry with hotend + nozzle, bed with a part on it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- uprights and top bar -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M3,2h18v2H3z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M3,2h2v20H3z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M19,2h2v20h-2z" />
+    <!-- gantry -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M5,8h14v1.6H5z" />
+    <!-- hotend block and nozzle -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M10,9.6h4v3h-4z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M10.8,12.6h2.4L12,14.4z" />
+    <!-- part being printed -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M9.5,16.4h5v2.4h-5z" />
+    <!-- bed -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M5,18.8h14v1.6H5z" />
+    <!-- feet -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M2,20.8h20v1.2H2z" />
+</vector>
