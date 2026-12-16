@@ -1,6 +1,6 @@
 {
   "date": "2026-12-16",
-  "miles": 67.1,
+  "miles": 67.2,
   "driveMins": 152,
   "idleMins": 26,
   "fuelLitres": 6.22,
@@ -13,5 +13,5 @@
   "tankLitres": 10.1,
   "tankSize": 35,
   "milesLeft": 102,
-  "updated": "2026-12-16T17:42:08+0000"
+  "updated": "2026-12-16T17:42:47+0000"
 }
