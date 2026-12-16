@@ -132,6 +132,7 @@ class LauncherActivity : Activity() {
         top.addView(xmasText)
         batteryText = text(22f, Color.WHITE)
         top.addView(batteryText)
+        EmmaActivity.tripleTap(batteryText) // hidden: tap 3 times for Emma
         root.addView(top, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         body = FrameLayout(this)

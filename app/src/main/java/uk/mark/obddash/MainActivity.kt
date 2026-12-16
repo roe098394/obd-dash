@@ -2931,6 +2931,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             text = "--%"
         }
         info.addView(batteryText)
+        EmmaActivity.tripleTap(batteryText) // hidden: tap 3 times for Emma
         // Phone temperature (battery sensor): amber from 40°C, red from 45°C when the dash cam pauses.
         tempText = TextView(this).apply {
             setTextColor(Color.WHITE)

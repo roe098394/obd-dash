@@ -91,6 +91,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Hidden Emma video call: tap the battery % three times. -->
+        <activity
+            android:name=".EmmaActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
         <activity
             android:name=".LightActivity"
             android:exported="false"
