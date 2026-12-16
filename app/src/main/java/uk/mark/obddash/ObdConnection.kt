@@ -120,6 +120,16 @@ class ObdConnection(
                 if (!nap(15_000)) break
                 continue
             }
+            // Key's only just gone to "on": the starter is about to cut the power and reboot the
+            // dongle, which would kill any connection we made now. Wait for the engine to start
+            // (power drops and comes back), or the backup time to run out – or the car to be
+            // obviously moving, in which case the engine's clearly running.
+            val holdLeft = holdUntil - SystemClock.elapsedRealtime()
+            if (holdLeft > 0 && (DashCam.gpsMph ?: 0) < 5) {
+                post { listener.onStatus("Waiting for the engine to start…", false) }
+                if (!nap(minOf(holdLeft, 500L))) break
+                continue
+            }
             try {
                 post { listener.onStatus("Connecting to dongle…", false) }
                 val dev = adapter.getRemoteDevice(address)
@@ -194,8 +204,13 @@ class ObdConnection(
     }
 
     private fun initElm() {
-        cmd("ATZ", 5000)
-        Thread.sleep(800)
+        // The dongle has usually just rebooted with the crank anyway, so a full ATZ reset (about
+        // 6 s) is wasted time. A warm start does the same job almost instantly. Some clones ignore
+        // it, so if it gets no answer, fall back to the full reset.
+        if (cmd("ATWS", 2000).isEmpty()) {
+            cmd("ATZ", 5000)
+            Thread.sleep(800)
+        }
         cmd("ATE0")
         for (c in listOf("ATE0", "ATL0", "ATS0", "ATH0", "ATAT1")) cmd(c)
         findProtocol()
@@ -206,9 +221,14 @@ class ObdConnection(
      * older K-line ones a 2007 C1 uses, then auto. Returns true when the car answered.
      */
     private fun findProtocol(): Boolean {
-        val order = (listOf(goodProtocol) + listOf("5", "4", "3", "0", "6"))
-            .filterNotNull().distinct()
-        for (p in order) {
+        // If we know the car's protocol, give it three goes first: straight after starting, the
+        // engine computer can be slow to answer, and wandering off through the other protocols
+        // (several seconds each) is what made connecting hit and miss.
+        val known = goodProtocol
+        val order = (if (known != null) listOf(known, known, known) else emptyList()) +
+            listOf("5", "4", "3", "0", "6").filter { it != known }
+        for ((n, p) in order.withIndex()) {
+            if (n > 0 && p == known) Thread.sleep(1000)
             if (!running) return false
             post { listener.onStatus("Talking to the car (trying protocol $p)…", true) }
             cmd("ATPC")
@@ -382,6 +402,18 @@ class ObdConnection(
         /** Which socket type (0 secure, 1 insecure, 2 channel 1) connected last, tried first next time. */
         @Volatile private var goodMethod: Int = 0
         private var prefs: SharedPreferences? = null
+
+        /** Don't connect before this (elapsedRealtime): we're waiting for the engine to start. */
+        @Volatile private var holdUntil = 0L
+
+        /** Key turned to "on": hold off connecting until the crank is over, or [ms] at most. */
+        fun waitForCrank(ms: Long) { holdUntil = SystemClock.elapsedRealtime() + ms }
+
+        /** Power's come back after the crank – engine's running, connect straight away. */
+        fun crankDone() {
+            holdUntil = 0L
+            current?.kick()
+        }
 
         /**
          * Remember which protocol and socket type worked, across app restarts. Before, these were

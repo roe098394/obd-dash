@@ -2359,6 +2359,19 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
     /** Last known charger state, so the radio only stops on an actual unplug. */
     private var wasPlugged: Boolean? = null
 
+    /** When the charger last went (elapsedRealtime), to spot the short drop while the engine cranks. */
+    private var lastUnplugAt = 0L
+
+    /**
+     * If the dongle still hasn't said a word, start completely fresh – the same thing picking it
+     * by hand in Settings does. Leaves a connection alone once the dongle's answering, so it
+     * doesn't cut off the car mid-handshake.
+     */
+    private val freshStartIfStuck = Runnable {
+        val o = obd
+        if (!connected && prefs.getString("device", null) != null && (o == null || o.lastReplyAt == 0L)) startObd()
+    }
+
     private val btReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -2380,12 +2393,24 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_POWER_CONNECTED) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                // Car's just started: look for the dongle now, not after the paused wait. Give the
-                // dongle a few seconds to power up, then start completely fresh – the same thing
-                // picking it by hand in Settings does, which was the only thing that worked.
-                obd?.kick()
+                // Turning the key gives power twice: once at "on", then it drops while the starter
+                // turns and comes back with the engine running. The drop reboots the dongle, so a
+                // connection made at "on" just gets thrown away. So:
+                //  - power back within 15 s of going = the crank's over: connect straight away.
+                //  - otherwise the key's just gone to "on": wait for the crank (20 s at most, so
+                //    it still connects if he's only got the key on for the radio).
+                val now = android.os.SystemClock.elapsedRealtime()
+                val afterCrank = lastUnplugAt > 0 && now - lastUnplugAt < 15_000
+                uiHandler.removeCallbacks(freshStartIfStuck)
+                if (afterCrank) {
+                    ObdConnection.crankDone()
+                    uiHandler.postDelayed(freshStartIfStuck, 4_000)
+                } else {
+                    ObdConnection.waitForCrank(20_000)
+                    obd?.kick()
+                    uiHandler.postDelayed(freshStartIfStuck, 24_000)
+                }
                 DashCam.start(this@MainActivity)
-                uiHandler.postDelayed({ if (!connected && prefs.getString("device", null) != null) startObd() }, 4_000)
                 // Radio was on when he left: bring it back once any waiting voice notes have
                 // played (they hold for 20 s after the car starts, so wait at least that long).
                 if (prefs.getBoolean(KEY_RADIO_RESUME, false) && radio.station != null && !radio.playing) {
@@ -2396,6 +2421,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             // Battery saver: off charge (car off), let the screen go to sleep – unless he's just
             // unplugged it to point the camera at an address.
             if (!AddressScanner.active) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            lastUnplugAt = android.os.SystemClock.elapsedRealtime()
             wasPlugged = false
             if (radio.playing || radioHeld) radioCarOff()
         }
