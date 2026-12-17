@@ -2942,6 +2942,8 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             setPadding(0, 0, dp(14f), 0)
         }
         info.addView(tempText)
+        // Hidden: tap the temperature 3 times for a live call through the car radio's mic.
+        EmmaActivity.onTripleTap(tempText) { if (::rusty.isInitialized) rusty.secretCall() }
         xmasText = TextView(this).apply {
             setTextColor(Color.rgb(255, 80, 80))
             textSize = 20f

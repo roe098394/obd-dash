@@ -209,6 +209,18 @@ class EmmaActivity : Activity() {
     companion object {
         const val URL = "https://app.nuancelabs.ai/"
 
+        /** Three taps within a second and a half on [v] runs [action]. */
+        fun onTripleTap(v: View, action: () -> Unit) {
+            val taps = ArrayList<Long>()
+            v.isClickable = true
+            v.setOnClickListener {
+                val now = System.currentTimeMillis()
+                taps.add(now)
+                taps.removeAll { now - it > 1500 }
+                if (taps.size >= 3) { taps.clear(); action() }
+            }
+        }
+
         /** Three taps within a second and a half on the battery % opens Emma. */
         fun tripleTap(v: View) {
             val taps = ArrayList<Long>()

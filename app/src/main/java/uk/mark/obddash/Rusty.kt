@@ -124,13 +124,13 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
         handler.removeCallbacks(tick)
         // Don't keep the mic open behind other apps.
         if (state == State.LISTENING) { ears.stop(); setState(State.IDLE) }
-        if (liveOn() && live.active) live.stop("Hung up – dash went to the background")
+        if (live.active) live.stop("Hung up – dash went to the background")
     }
 
     /** Lets go of the mic straight away so the Claude app can have it. */
     fun stopForCall() {
         quietForCall = true   // no hands-free re-listening until the dash is back in front
-        if (liveOn() && live.active) live.stop("Hung up for Claude")
+        if (live.active) live.stop("Hung up for Claude")
         ears.stop()
         ears.releaseMic()
         if (state == State.LISTENING) setState(State.IDLE)
@@ -139,7 +139,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     fun onDestroy() {
         if (VoiceNoteService.companion === noteHook) VoiceNoteService.companion = null
         try { act.unregisterReceiver(powerReceiver) } catch (_: Exception) {}
-        if (liveOn() && live.active) live.stop()
+        if (live.active) live.stop()
         ears.stop()
         voice.shutdown()
         handler.removeCallbacksAndMessages(null)
@@ -184,7 +184,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
         }
 
         override fun busy(): Boolean =
-            commentPending || state == State.THINKING || state == State.TALKING || (liveOn() && live.active)
+            commentPending || state == State.THINKING || state == State.TALKING || (live.active)
     }
 
     /** Types out the note that just played and has Rusty pass comment on it. */
@@ -298,6 +298,19 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     }
 
     // ---------- Talking ----------
+
+    /** Hidden: tap the phone temperature 3 times. Live call through the car radio's mic. */
+    fun secretCall() {
+        if (live.active) { live.stop("Hung up"); return }
+        if (act.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            act.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            return
+        }
+        ears.stop(); ears.releaseMic(); voice.stop(); setState(State.IDLE)
+        view.play(RustyView.Clip.LISTENING)
+        live.attach(act)
+        live.start(car = true)
+    }
 
     fun talkPressed() {
         if (liveOn()) {

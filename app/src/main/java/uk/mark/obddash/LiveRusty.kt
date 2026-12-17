@@ -65,8 +65,12 @@ class LiveRusty(
     /** True while Rusty's voice is coming out (plus a short tail), so the mic sends silence then. */
     private fun agentSpeaking() = outQueue.isNotEmpty() || System.currentTimeMillis() < playEndAt + 400
 
-    fun start() {
+    /** True for the hidden call: goes through the car radio's hands-free mic and speakers. */
+    @Volatile private var viaCar = false
+
+    fun start(car: Boolean = false) {
         if (active) return
+        viaCar = car
         if (key().isEmpty()) { events.ended("Live chat needs the ElevenLabs key – long-press me and add it"); return }
         active = true
         val mine = ++call
@@ -77,6 +81,8 @@ class LiveRusty(
                 val agent = ensureAgent()
                 if (mine != call) return@Thread
                 val url = signedUrl(agent)
+                if (mine != call) return@Thread
+                if (viaCar) carLinkOn()
                 if (mine != call) return@Thread
                 connect(url, mine)
             } catch (e: LiveError) {
@@ -101,7 +107,43 @@ class LiveRusty(
         socket = null
         outQueue.clear()   // the player thread lets go of the speaker itself as it stops
         if (wasSpeaking) { wasSpeaking = false; events.speaking(false) }
+        if (viaCar) { viaCar = false; Thread({ carLinkOff() }, "car-link-off").start() }
         events.ended(why)
+    }
+
+    // ---------- Car radio's hands-free link (hidden call) ----------
+
+    @Volatile private var am: android.media.AudioManager? = null
+    fun attach(ctx: android.content.Context) { am = ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager }
+
+    /** Opens the radio's call link, like Emma. If the radio isn't there it just stays on the phone. */
+    @Suppress("DEPRECATION")
+    private fun carLinkOn() {
+        val a = am ?: return
+        try {
+            a.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+            a.isSpeakerphoneOn = false
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                a.availableCommunicationDevices
+                    .firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                    ?.let { a.setCommunicationDevice(it) }
+            } else {
+                a.startBluetoothSco()
+                a.isBluetoothScoOn = true
+            }
+            Thread.sleep(1500)   // give the link time to come up before the mic opens
+        } catch (_: Exception) {}
+    }
+
+    @Suppress("DEPRECATION")
+    private fun carLinkOff() {
+        val a = am ?: return
+        try {
+            Thread.sleep(300)    // let the player and mic let go first
+            if (android.os.Build.VERSION.SDK_INT >= 31) a.clearCommunicationDevice()
+            else { a.isBluetoothScoOn = false; a.stopBluetoothSco() }
+            a.mode = android.media.AudioManager.MODE_NORMAL
+        } catch (_: Exception) {}
     }
 
     private fun post(mine: Int, f: () -> Unit) { main.post { if (mine == call) f() } }
@@ -259,7 +301,7 @@ This is a LIVE voice call (like a phone call), not messages:
             val min = AudioTrack.getMinBufferSize(outRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
             val t = AudioTrack.Builder()
                 .setAudioAttributes(AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(if (viaCar) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                 .setAudioFormat(AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
