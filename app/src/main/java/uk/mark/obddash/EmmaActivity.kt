@@ -84,7 +84,7 @@ class EmmaActivity : Activity() {
             textSize = 26f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            text = "Emma\n\nVoice only while moving\n(car mic)"
+            text = "Emma\n\nVoice only (car mic)"
             visibility = View.GONE
             isClickable = true // stops taps reaching the page underneath
         }
@@ -136,12 +136,7 @@ class EmmaActivity : Activity() {
             val now = System.currentTimeMillis()
             val moving = (Places.mphNow() ?: 0) > 2
             if (moving) stoppedSince = 0L else if (stoppedSince == 0L) stoppedSince = now
-            val wantCar = when {
-                moving -> true
-                carAudio == null -> false            // opened while parked: phone straight away
-                carAudio == true -> now - stoppedSince < 5000
-                else -> false
-            }
+            val wantCar = true   // always the car radio's mic and speakers (no video)
             if (wantCar != carAudio) {
                 carAudio = wantCar
                 audioThread.execute { if (wantCar) carMic() else phoneMic() }
