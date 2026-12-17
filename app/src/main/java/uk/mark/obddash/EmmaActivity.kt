@@ -24,15 +24,23 @@ import android.widget.TextView
  * Hidden Emma video call (Nuance Labs). Opened by tapping the battery % three times.
  *
  * Loads app.nuancelabs.ai, presses "Start conversation" by itself, and lets the page use the
- * mic and camera without asking. While the car is moving her face is covered and it's voice
- * only (no video on the driver's screen while driving); once stopped the face comes back.
- * Sign in once in here and the login is kept.
+ * mic and camera without asking. Sign in once in here and the login is kept.
+ *
+ * Driving: car radio's mic and speakers, face covered (the radio shows its call screen anyway).
+ * Stopped for 5 s: switches to the phone's own mic and loudspeaker, which drops the radio's
+ * call link so the radio goes back to the mirrored screen and her face shows. Pull away and
+ * it goes straight back to the car mic.
  */
 class EmmaActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var cover: TextView
     private val handler = Handler(Looper.getMainLooper())
     private var clicks = 0
+    private val am by lazy { getSystemService(AUDIO_SERVICE) as android.media.AudioManager }
+    private val audioThread = java.util.concurrent.Executors.newSingleThreadExecutor()
+    /** true = car radio mic/speakers, false = phone mic/loudspeaker, null = not set yet. */
+    private var carAudio: Boolean? = null
+    private var stoppedSince = 0L
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -76,7 +84,7 @@ class EmmaActivity : Activity() {
             textSize = 26f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            text = "Emma\n\nVoice only while moving"
+            text = "Emma\n\nVoice only while moving\n(car mic)"
             visibility = View.GONE
             isClickable = true // stops taps reaching the page underneath
         }
@@ -119,13 +127,73 @@ class EmmaActivity : Activity() {
         }
     }
 
-    /** Face hidden above 2 mph, shown again once stopped. */
+    /**
+     * Moving: car mic, face covered. Stopped 5 s: phone mic, face shown.
+     * The wait stops it flipping back and forth at traffic lights.
+     */
     private val watchSpeed = object : Runnable {
         override fun run() {
+            val now = System.currentTimeMillis()
             val moving = (Places.mphNow() ?: 0) > 2
-            cover.visibility = if (moving) View.VISIBLE else View.GONE
+            if (moving) stoppedSince = 0L else if (stoppedSince == 0L) stoppedSince = now
+            val wantCar = when {
+                moving -> true
+                carAudio == null -> false            // opened while parked: phone straight away
+                carAudio == true -> now - stoppedSince < 5000
+                else -> false
+            }
+            if (wantCar != carAudio) {
+                carAudio = wantCar
+                audioThread.execute { if (wantCar) carMic() else phoneMic() }
+            }
+            cover.visibility = if (wantCar) View.VISIBLE else View.GONE
             handler.postDelayed(this, 1000)
         }
+    }
+
+    /** Radio's hands-free mic and speakers (same link as a phone call). */
+    @Suppress("DEPRECATION")
+    private fun carMic() {
+        try {
+            am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+            am.isSpeakerphoneOn = false
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                am.availableCommunicationDevices
+                    .firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                    ?.let { am.setCommunicationDevice(it) }
+            } else {
+                am.startBluetoothSco()
+                am.isBluetoothScoOn = true
+            }
+        } catch (_: Exception) {}
+    }
+
+    /** Phone's own mic and loudspeaker; closes the radio's call link so it shows the mirror again. */
+    @Suppress("DEPRECATION")
+    private fun phoneMic() {
+        try {
+            am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                am.availableCommunicationDevices
+                    .firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    ?.let { am.setCommunicationDevice(it) }
+            } else {
+                am.isBluetoothScoOn = false
+                am.stopBluetoothSco()
+                am.isSpeakerphoneOn = true   // loudspeaker, not the earpiece
+            }
+        } catch (_: Exception) {}
+    }
+
+    /** Back to normal so music and Rusty work as before. */
+    @Suppress("DEPRECATION")
+    private fun audioBack() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
+            else { am.isBluetoothScoOn = false; am.stopBluetoothSco() }
+            am.isSpeakerphoneOn = false
+            am.mode = android.media.AudioManager.MODE_NORMAL
+        } catch (_: Exception) {}
     }
 
     override fun onPause() {
@@ -138,6 +206,8 @@ class EmmaActivity : Activity() {
         // Ends the call properly so the mic and camera are let go.
         web.loadUrl("about:blank")
         web.destroy()
+        audioThread.execute { audioBack() }
+        audioThread.shutdown()
         super.onDestroy()
     }
 
