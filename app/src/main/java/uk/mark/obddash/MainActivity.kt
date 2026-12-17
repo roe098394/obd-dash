@@ -164,6 +164,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SettingsServer.start(prefs)   // companion's settings page on port 8080
         // Always landscape, even when opened over the lock screen or with the phone lying flat.
         requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -335,6 +336,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         radio.stop()
         clockHandler.removeCallbacks(clockTick)
         obd?.stop()
+        SettingsServer.stop()
         Places.stop()
         DashService.stop(this)
         saveToday()

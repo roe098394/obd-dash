@@ -520,6 +520,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                 "Comment on WhatsApp voice notes: " + if (prefs.getBoolean(KEY_NOTE_COMMENTS, true)) "ON" else "OFF",
                 "Swearing: " + if (prefs.getBoolean(Brain.KEY_SWEARING, true)) "ON (tap for clean mode when kids are in)" else "OFF – clean mode",
                 "Talking: " + if (liveOn()) "LIVE call (tap me to ring, tap to hang up) – tap for normal" else "normal – tap to switch to live call",
+                "Settings page (change name, gender, voice, personality from your iPhone)",
                 "Forget this chat",
             )) { _, i ->
                 when (i) {
@@ -562,10 +563,23 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                         if (on) view.say("Live mode. Tap me to ring, tap again to hang up. I hang up myself after 45 seconds of quiet.")
                         else { view.say("Back to normal."); if (mode != MODE_TAP) startListening(handsFree = true) }
                     }
+                    11 -> settingsPageInfo()
                     else -> { brain.forget(); view.say("Fresh start.") }
                 }
             }
             .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun settingsPageInfo() {
+        val addr = SettingsServer.addresses()
+        AlertDialog.Builder(act)
+            .setTitle("Settings page")
+            .setMessage("Open this in Safari on your iPhone:\n\n" +
+                (if (addr.isEmpty()) "(no network – turn on the iPhone hotspot or Tailscale)" else addr.joinToString("\n")) +
+                "\n\nPIN: " + SettingsServer.pin(prefs) +
+                "\n\nThe 100.x one works anywhere through Tailscale. The others only work on the same Wi-Fi or hotspot.")
+            .setPositiveButton("OK", null)
             .show()
     }
 

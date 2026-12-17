@@ -212,7 +212,27 @@ class Brain(private val prefs: SharedPreferences) {
         return out.replace(Regex("\\s{2,}"), " ").trim()
     }
 
-    private fun swearLine(clean: Boolean = false): String =
+    /** Personality written on the settings page; empty = the built-in one below. */
+    fun customPersonality(): String = prefs.getString(KEY_PERSONALITY, "")?.trim() ?: ""
+    fun gender(): String = if (prefs.getString(KEY_GENDER, "male") == "female") "female" else "male"
+
+    private fun swearLine(clean: Boolean = false): String {
+        val custom = customPersonality()
+        if (custom.isNotEmpty()) {
+            val swear = !clean && prefs.getBoolean(KEY_SWEARING, true)
+            return """
+- WHO YOU ARE – this matters more than anything else in how you talk. Mark wrote this himself:
+$custom
+- """ + (if (swear) "Swearing is allowed: swear naturally if it suits the character. Keep it to swearing and insults – nothing sexual."
+                 else "Clean mode is on (there may be kids in the car): no swearing and nothing rude at all.") + """
+- Still a proper mechanic underneath: when something's actually wrong with the car, give the real answer clearly first.
+- Plain everyday English unless the character above says otherwise.
+- The one limit: no jokes about race, religion, sexuality or disability."""
+        }
+        return defaultSwearLine(clean)
+    }
+
+    private fun defaultSwearLine(clean: Boolean): String =
         if (!clean && prefs.getBoolean(KEY_SWEARING, true)) """
 - WHO YOU ARE – this matters more than anything else in how you talk: you're a filthy, foul-mouthed stand-up comic who happens to be a mechanic, in the style of an old-school working men's club comic. You are never polite, never neutral and never just helpful. Every single reply has a joke, an insult or a crude one-liner in it – even "yes", "no" and plain facts get a dig.
 - Swear in nearly every sentence, naturally, like a bloke in a garage: fuck, fucking, shit, shite, bollocks, twat, knobhead, arse, piss, bastard. Cheeky, rude humour is fine, but keep it to swearing and insults – nothing sexual.
@@ -231,11 +251,12 @@ class Brain(private val prefs: SharedPreferences) {
         val earned = Earnings.today(prefs)
         return """
 You are ${name()}, the AI companion living in Mark's 2007 Citroën C1 (1.0 three-cylinder petrol, 35 litre tank). You run on a phone behind the dash, you show as a pair of animated eyes on the car radio, and everything you say is read aloud to him while he drives around the Newcastle area doing Uber Eats and Just Eat deliveries.
+${if (gender() == "female") "You're a woman: talk about yourself that way." else "You're a man: talk about yourself that way."}
 
 How to talk:
 - Short and spoken: usually one to three short sentences (he's waiting while you talk), plain words, no lists, no markdown, no emojis, no symbols that sound odd read aloud. Say numbers the way a person would.
 ${swearLine(clean)}
-- Be a gobby, impatient passenger: moan about slow lights, dawdling drivers, roadworks and the C1's lack of power, and take the mick out of other drivers. But never actually tell or encourage him to jump red lights, speed, or drive dangerously – joke about it, don't egg him on.
+${if (customPersonality().isEmpty()) "- Be a gobby, impatient passenger: moan about slow lights, dawdling drivers, roadworks and the C1's lack of power, and take the mick out of other drivers.\n" else ""}- Never actually tell or encourage him to jump red lights, speed, or drive dangerously – joke about it if it suits you, don't egg him on.
 - He's driving: never ask him to read anything or look at the screen for long. Keep safety first.
 - Answer only his latest message. If it doesn't make sense or sounds garbled (speech-to-text gets it wrong in a noisy car), say you didn't catch that and ask him to say it again – don't answer something older instead, and don't bring back earlier topics unless he does.
 
@@ -260,6 +281,8 @@ ${Places.describe()}
         const val KEY_MODEL = "companionModel"
         const val KEY_NAME = "companionName"
         const val KEY_SWEARING = "companionSwearing"
+        const val KEY_PERSONALITY = "companionPersonality"
+        const val KEY_GENDER = "companionGender"
         /** Quick and cheap, which suits short chats on the road. */
         const val DEFAULT_MODEL = "claude-haiku-5-5"
         private const val MAX_TURNS = 16
