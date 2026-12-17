@@ -194,8 +194,72 @@ class Voice(private val context: Context, private val prefs: SharedPreferences) 
         }
     }
 
+    /**
+     * Short lines (camera warnings, "Yeah?", set phrases) are kept once they've been paid for, so
+     * the same line in the same voice never costs ElevenLabs credits twice.
+     */
+    private fun savedLine(text: String): File {
+        val dir = File(context.filesDir, "said_lines").apply { mkdirs() }
+        val id = (voiceId() + "|" + text.trim().lowercase()).hashCode().toUInt().toString(16)
+        return File(dir, "$id.mp3")
+    }
+
+    private fun fetchPaid(text: String, part: Int = 0): File? {
+        val keep = text.length <= SAVE_MAX_CHARS
+        if (keep) {
+            val f = savedLine(text)
+            if (f.length() > 0) return f
+        }
+        val got = fetchPaidNow(text, part) ?: return null
+        if (keep) try {
+            val f = savedLine(text)
+            got.copyTo(f, overwrite = true)
+            // Keep the store small: drop the oldest once there are plenty.
+            val all = f.parentFile?.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
+            if (all.size > SAVE_MAX_FILES) all.take(all.size - SAVE_MAX_FILES).forEach { it.delete() }
+        } catch (_: Exception) {}
+        return got
+    }
+
+    /**
+     * How many ElevenLabs credits are left this month, as text for the settings menu,
+     * or an error. Needs the key to be allowed to read the user's account.
+     */
+    fun creditsLeft(done: (String) -> Unit) {
+        val k = elevenKey()
+        if (k.isEmpty()) { done("No ElevenLabs key added"); return }
+        Thread({
+            val text = try {
+                val conn = (URL("https://api.elevenlabs.io/v1/user/subscription").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 10_000
+                    readTimeout = 20_000
+                    setRequestProperty("xi-api-key", k)
+                }
+                val code = conn.responseCode
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+                conn.disconnect()
+                if (code !in 200..299) {
+                    if (code == 401) "ElevenLabs won't say – the key needs “User: Read” allowed (make a new key on elevenlabs.io with that ticked)"
+                    else "ElevenLabs said $code"
+                } else {
+                    val j = JSONObject(body)
+                    val used = j.optLong("character_count")
+                    val limit = j.optLong("character_limit")
+                    val left = (limit - used).coerceAtLeast(0)
+                    val pct = if (limit > 0) (used * 100 / limit) else 0
+                    val reset = j.optLong("next_character_count_reset_unix", 0L)
+                    val resetText = if (reset > 0) "\nResets " + java.text.SimpleDateFormat("d MMMM", java.util.Locale.UK).format(java.util.Date(reset * 1000)) else ""
+                    "%,d of %,d credits left (%d%% used)".format(left, limit, pct) + resetText
+                }
+            } catch (e: Exception) {
+                "Couldn't reach ElevenLabs (${e.javaClass.simpleName})"
+            }
+            main.post { done(text) }
+        }, "credits").start()
+    }
+
     /** Asks ElevenLabs to read the text out; returns the MP3 file or null on any problem. */
-    private fun fetchPaid(text: String, part: Int = 0): File? = try {
+    private fun fetchPaidNow(text: String, part: Int = 0): File? = try {
         val conn = (URL("https://api.elevenlabs.io/v1/text-to-speech/${voiceId()}?output_format=mp3_22050_32")
             .openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -255,6 +319,8 @@ class Voice(private val context: Context, private val prefs: SharedPreferences) 
     }
 
     companion object {
+        private const val SAVE_MAX_CHARS = 120
+        private const val SAVE_MAX_FILES = 300
         const val KEY_ELEVEN = "companionElevenKey"
         const val KEY_VOICE_ID = "companionVoiceId"
         const val KEY_VOICE_NAME = "companionVoiceName"

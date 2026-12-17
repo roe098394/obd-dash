@@ -2487,13 +2487,40 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         }
     }
 
+    private var tempTaps = 0
+    private var tempDecide: Runnable? = null
+
+    private fun tempButton(v: View) {
+        v.isClickable = true
+        v.setOnClickListener {
+            if (!::rusty.isInitialized) return@setOnClickListener
+            // Already listening for a question: this press sends it straight away.
+            if (tempTaps == 0 && rusty.waitingToSend()) { rusty.talkPressed(); return@setOnClickListener }
+            tempTaps++
+            tempDecide?.let { uiHandler.removeCallbacks(it) }
+            if (tempTaps >= 3) {
+                tempTaps = 0
+                rusty.secretCall()
+                return@setOnClickListener
+            }
+            // Wait a moment to see whether more presses are coming before treating it as one.
+            val r = Runnable {
+                tempTaps = 0
+                rusty.talkPressed()
+            }
+            tempDecide = r
+            uiHandler.postDelayed(r, TEMP_TAP_WAIT_MS)
+        }
+    }
+
     private var lastRoadQuip = 0L
     private var stopQuip: Runnable? = null
 
     private fun roadQuip(situation: String) {
         if (!roadAlertsOn() || !::rusty.isInitialized) return
         val now = System.currentTimeMillis()
-        if (now - lastRoadQuip < 5 * 60_000) return
+        // Rare, as each one costs ElevenLabs credits for his voice.
+        if (now - lastRoadQuip < 20 * 60_000) return
         lastRoadQuip = now
         rusty.quip(situation)
     }
@@ -2942,8 +2969,9 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             setPadding(0, 0, dp(14f), 0)
         }
         info.addView(tempText)
-        // Hidden: tap the temperature 3 times for a live call through the car radio's mic.
-        EmmaActivity.onTripleTap(tempText) { if (::rusty.isInitialized) rusty.secretCall() }
+        // The temperature is Rusty's button: press once to ask him something (press again to send),
+        // press 3 times fast to ring his live call (one press during the call hangs up).
+        tempButton(tempText)
         xmasText = TextView(this).apply {
             setTextColor(Color.rgb(255, 80, 80))
             textSize = 20f
@@ -3466,6 +3494,8 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         const val INFO_DP = 40f
         const val KM_TO_MI = 0.621371
         const val KEY_ROAD_ALERTS = "roadAlerts"
+        /** How long after a press on the temperature to wait for a 2nd/3rd before acting on it. */
+        private const val TEMP_TAP_WAIT_MS = 500L
         const val CLAUDE_PKG = "com.anthropic.claude"
         const val WA_CALL_MIME = "vnd.android.cursor.item/vnd.com.whatsapp.voip.call"
         const val WA_BIZ_CALL_MIME = "vnd.android.cursor.item/vnd.com.whatsapp.w4b.voip.call"

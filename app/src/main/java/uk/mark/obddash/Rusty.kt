@@ -22,10 +22,9 @@ import java.util.Calendar
  * Claude is the brain, ElevenLabs (or the phone) the voice and ears, and [RustyView] shows his
  * animated clips: idle, listening, talking.
  *
- * Tap him to talk; long-press for his settings. How he wakes up is a setting:
- *  - Tap to talk: tap, say your bit.
- *  - Wake word: always listening, but only answers when you say his name first.
- *  - Always listening: answers anything said (the mic is muted while he talks).
+ * Tap him (or press the phone temperature once) to talk, tap again to send; long-press for his
+ * settings. There's no wake word or always-listening any more: those sent every scrap of car
+ * noise to ElevenLabs to be typed out and ate the credits, so he only listens after a press.
  */
 class Rusty(private val act: Activity, private val prefs: SharedPreferences, private val view: RustyView) {
 
@@ -69,7 +68,8 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
 
     private enum class State { IDLE, LISTENING, THINKING, TALKING }
 
-    private val mode: String get() = prefs.getString(KEY_MODE, MODE_TAP) ?: MODE_TAP
+    /** Always tap to talk now – the old wake-word / always-listening setting is ignored. */
+    private val mode: String get() = MODE_TAP
 
     private val tick = object : Runnable {
         override fun run() {
@@ -191,6 +191,9 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     /** Types out the note that just played and has Rusty pass comment on it. */
     private fun reactToNote(file: java.io.File, who: String) {
         if (!visible || !brain.hasKey || !prefs.getBoolean(KEY_NOTE_COMMENTS, true) || radioPlaying()) { afterReply(); return }
+        // Only now and then: typing the note out and saying a comment both cost ElevenLabs credits.
+        val now = System.currentTimeMillis()
+        if (now - lastNoteComment < NOTE_COMMENT_GAP_MS) { afterReply(); return }
         if (!ears.usingCloud) { afterReply(); return }   // needs Whisper or ElevenLabs to hear what was said
         if (state != State.IDLE) { commentPending = false; return }
         setState(State.THINKING)
@@ -200,6 +203,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
             setState(State.IDLE)
             if (text.isNullOrBlank()) { afterReply(); return@transcribeFile }
             view.status("🎤 $who: “${text.take(60)}${if (text.length > 60) "…" else ""}”")
+            lastNoteComment = System.currentTimeMillis()
             think("(Not me talking: a WhatsApp voice note from $who just played out loud in the car. " +
                 "It said: \"$text\". Give one short, sarcastic, cheeky comment on it, like you " +
                 "couldn't help overhearing. Don't repeat it back word for word, and don't be nasty about the person.)")
@@ -290,6 +294,11 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
 
     /** Free to say something unprompted (on screen and not mid-chat). */
     fun isFree() = visible && state == State.IDLE && !commentPending
+
+    /** He's waiting for the rest of a question after a press, so the next press means "send". */
+    fun waitingToSend() = state == State.LISTENING && !listeningHandsFree
+
+    private var lastNoteComment = 0L
 
     /** Has Claude pass one cheeky comment on what's happening on the road, if he's free. */
     fun quip(situation: String) {
@@ -520,11 +529,10 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     // ---------- Settings ----------
 
     fun settings() {
-        val modeName = when (mode) { MODE_WAKE -> "Wake word (say \"${brain.name()}\")"; MODE_ALWAYS -> "Always listening"; else -> "Tap to talk" }
         AlertDialog.Builder(act)
             .setTitle("${brain.name()}'s settings")
             .setItems(arrayOf(
-                "How to wake him: $modeName",
+                "ElevenLabs credits left (tap to check)",
                 "Claude key: " + if (brain.hasKey) "added ✓" else "NOT SET (tap to add)",
                 "ElevenLabs key (nice voice + hearing): " + if (voice.usingPaid) "added ✓" else "not set – using the phone's voice",
                 "Whisper key (OpenAI): " + if (ears.hasWhisperKey) "added ✓" else "not set",
@@ -532,13 +540,23 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                 "Hearing: ${ears.engineName()} (tap to swap ElevenLabs ⇄ Whisper)",
                 "Microphone: " + ears.micName() + " (tap to change)",
                 "Name: ${brain.name()}",
-                "Comment on WhatsApp voice notes: " + if (prefs.getBoolean(KEY_NOTE_COMMENTS, true)) "ON" else "OFF",
+                "Comment on WhatsApp voice notes (now and then): " + if (prefs.getBoolean(KEY_NOTE_COMMENTS, true)) "ON" else "OFF",
                 "Swearing: " + if (prefs.getBoolean(Brain.KEY_SWEARING, true)) "ON (tap for clean mode when kids are in)" else "OFF – clean mode",
                 "Settings page (change name, gender, voice, personality from your iPhone)",
                 "Forget this chat",
             )) { _, i ->
                 when (i) {
-                    0 -> chooseMode()
+                    0 -> {
+                        view.status("Checking ElevenLabs…")
+                        voice.creditsLeft { text ->
+                            view.status(null)
+                            AlertDialog.Builder(act)
+                                .setTitle("ElevenLabs credits")
+                                .setMessage(text)
+                                .setPositiveButton("OK", null)
+                                .show()
+                        }
+                    }
                     1 -> keyDialog("Claude key", "From console.anthropic.com → API keys (starts sk-ant-)", Brain.KEY_CLAUDE)
                     2 -> keyDialog("ElevenLabs key", "From elevenlabs.io → Developers → API keys. Needs Text to Speech, Speech to Text and Voices (read) allowed.", Voice.KEY_ELEVEN)
                     3 -> keyDialog("Whisper key (OpenAI)", "From platform.openai.com → API keys (starts sk-). Needs a bit of credit on the account – about 0.6p a minute of talking. Then use “Hearing” to swap him onto Whisper.", Ears.KEY_OPENAI)
@@ -558,7 +576,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                         prefs.edit().putString(Ears.KEY_MIC, next).apply()
                         view.status("Microphone: " + ears.micName())
                     }
-                    7 -> textDialog("Companion's name", "Also his wake word", Brain.KEY_NAME, brain.name())
+                    7 -> textDialog("Companion's name", "What he calls himself", Brain.KEY_NAME, brain.name())
                     8 -> {
                         val on = !prefs.getBoolean(KEY_NOTE_COMMENTS, true)
                         prefs.edit().putBoolean(KEY_NOTE_COMMENTS, on).apply()
@@ -586,21 +604,6 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                 "\n\nPIN: " + SettingsServer.pin(prefs) +
                 "\n\nThe 100.x one works anywhere through Tailscale. The others only work on the same Wi-Fi or hotspot.")
             .setPositiveButton("OK", null)
-            .show()
-    }
-
-    private fun chooseMode() {
-        val keys = arrayOf(MODE_TAP, MODE_WAKE, MODE_ALWAYS)
-        val names = arrayOf("Tap to talk", "Wake word – say \"${brain.name()}\" first", "Always listening")
-        AlertDialog.Builder(act)
-            .setTitle("How should he wake up?")
-            .setSingleChoiceItems(names, keys.indexOf(mode).coerceAtLeast(0)) { d, i ->
-                prefs.edit().putString(KEY_MODE, keys[i]).apply()
-                d.dismiss()
-                ears.stop()
-                setState(State.IDLE)
-                if (keys[i] != MODE_TAP) startListening(handsFree = true)
-            }
             .show()
     }
 
@@ -672,6 +675,8 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
         const val KEY_MODE = "companionMode"
         const val KEY_NOTE_COMMENTS = "companionNoteComments"
         const val MODE_TAP = "tap"
+        /** At most one voice-note comment in this long. */
+        private const val NOTE_COMMENT_GAP_MS = 15 * 60_000L
         const val MODE_WAKE = "wake"
         const val MODE_ALWAYS = "always"
         const val REQ_MIC = 7
