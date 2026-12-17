@@ -133,6 +133,8 @@ object SettingsServer {
         .put("swearing", prefs.getBoolean(Brain.KEY_SWEARING, true))
         .put("voiceId", prefs.getString(Voice.KEY_VOICE_ID, Voice.DEFAULT_VOICE)?.ifEmpty { Voice.DEFAULT_VOICE } ?: Voice.DEFAULT_VOICE)
         .put("voiceName", prefs.getString(Voice.KEY_VOICE_NAME, "") ?: "")
+        .put("prompt", prefs.getString(Brain.KEY_PROMPT, "") ?: "")
+        .put("defaultPrompt", Brain(prefs).defaultTemplate())
         .put("presets", JSONArray().apply {
             PRESETS.forEach { (n, t) -> put(JSONObject().put("name", n).put("text", t)) }
         })
@@ -143,6 +145,7 @@ object SettingsServer {
         if (j.has("gender")) e.putString(Brain.KEY_GENDER, if (j.optString("gender") == "female") "female" else "male")
         if (j.has("personality")) e.putString(Brain.KEY_PERSONALITY, j.optString("personality").trim().take(4000))
         if (j.has("swearing")) e.putBoolean(Brain.KEY_SWEARING, j.optBoolean("swearing"))
+        if (j.has("prompt")) e.putString(Brain.KEY_PROMPT, j.optString("prompt").trim().take(20000))
         val vid = j.optString("voiceId").trim()
         if (vid.isNotEmpty()) {
             e.putString(Voice.KEY_VOICE_ID, vid)
@@ -231,6 +234,14 @@ button.on{background:#e8a33d;color:#111}
 <div class="chips" id="presets"></div>
 <textarea id="pers" placeholder="Empty = the built-in club comic. Or describe who they are, how they talk and what they joke about."></textarea>
 <div class="hint">Write it like you're describing a character to an actor.</div>
+<label>Advanced: the whole instructions</label>
+<div class="hint" id="advstate"></div>
+<button onclick="toggleAdv()" id="advbtn">Show</button>
+<div id="adv" class="hide">
+<div class="hint">Everything the companion is told. Edit or delete any line. Keep {name} {earned} {car} {where} where you want the name, today's earnings, live car data and location dropped in. While this is changed, the Personality and Gender above are ignored (Swearing Off still forces clean mode). Driving safety, nothing sexual and no hateful jokes are always added underneath.</div>
+<textarea id="prompt" style="min-height:420px;font-size:14px"></textarea>
+<p><button onclick="resetAdv()">Reset to default</button></p>
+</div>
 <label>Voice</label>
 <button onclick="loadVoices()">Show voices</button>
 <div id="vmsg" class="hint"></div>
@@ -247,9 +258,14 @@ function show(a){${'$'}('login').classList.toggle('hide',a);${'$'}('app').classL
 async function login(){pin=${'$'}('pin').value.trim();localStorage.setItem('pin',pin);await load()}
 async function load(){st=await api('/api/settings');show(true);
  ${'$'}('name').value=st.name;${'$'}('pers').value=st.personality;setG(st.gender);setS(st.swearing);
- ${'$'}('title').textContent=st.name+"'s settings";
+ ${'$'}('title').textContent=st.name+"'s settings";fillAdv();
  ${'$'}('presets').innerHTML='';st.presets.forEach(p=>{const b=document.createElement('button');b.textContent=p.name;
   b.onclick=()=>{${'$'}('pers').value=p.text};${'$'}('presets').appendChild(b)})}
+function fillAdv(){${'$'}('prompt').value=st.prompt||st.defaultPrompt;
+ ${'$'}('advstate').textContent=st.prompt?'In use: your own instructions':'Using the default (built from the settings above)'}
+function toggleAdv(){const h=${'$'}('adv').classList.toggle('hide');${'$'}('advbtn').textContent=h?'Show':'Hide'}
+function resetAdv(){st.prompt='';${'$'}('prompt').value=st.defaultPrompt}
+function advValue(){const v=${'$'}('prompt').value.trim();return v==st.defaultPrompt.trim()?'':v}
 function setG(g){st.gender=g;${'$'}('g-male').classList.toggle('on',g=='male');${'$'}('g-female').classList.toggle('on',g=='female');drawVoices()}
 function setS(s){st.swearing=s;${'$'}('s-on').classList.toggle('on',s);${'$'}('s-off').classList.toggle('on',!s)}
 async function loadVoices(){${'$'}('vmsg').textContent='Getting voices…';const r=await api('/api/voices');
@@ -265,8 +281,8 @@ function drawVoices(){const box=${'$'}('voices');if(!vs.length)return;box.innerH
   u.onclick=()=>{st.voiceId=v.id;st.voiceName=v.name;drawVoices()};d.appendChild(u);box.appendChild(d)})}
 async function save(){${'$'}('msg').textContent='Saving…';
  st=Object.assign(st,await api('/api/settings',{method:'POST',body:JSON.stringify({name:${'$'}('name').value,gender:st.gender,
-  swearing:st.swearing,personality:${'$'}('pers').value,voiceId:st.voiceId,voiceName:st.voiceName})}));
- ${'$'}('title').textContent=st.name+"'s settings";${'$'}('msg').textContent='Saved ✓ Live calls pick it up next time you ring.'}
+  swearing:st.swearing,personality:${'$'}('pers').value,prompt:advValue(),voiceId:st.voiceId,voiceName:st.voiceName})}));
+ ${'$'}('title').textContent=st.name+"'s settings";fillAdv();${'$'}('msg').textContent='Saved ✓ Live calls pick it up next time you ring.'}
 if(pin)load().catch(()=>{});
 </script></body></html>"""
 }

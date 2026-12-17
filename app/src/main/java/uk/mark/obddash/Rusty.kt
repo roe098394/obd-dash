@@ -44,7 +44,8 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     }
 
     /** Live chat mode: a proper back-and-forth call through ElevenLabs instead of tap/answer. */
-    private fun liveOn() = prefs.getBoolean(LiveRusty.KEY_LIVE, false)
+    /** Live calls are only rung from the hidden temperature triple-tap now. */
+    private fun liveOn() = false
     private val live by lazy {
         LiveRusty(prefs, brain, { voice.voiceId() }, object : LiveRusty.Events {
             override fun status(text: String?) { view.status(text) }
@@ -313,6 +314,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     }
 
     fun talkPressed() {
+        if (live.active) { live.stop("Hung up"); return }   // tap me to hang up the hidden call
         if (liveOn()) {
             // Live mode: a tap rings Rusty, another tap hangs up.
             if (live.active) { live.stop("Hung up"); return }
@@ -353,7 +355,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     }
 
     private fun startListening(handsFree: Boolean) {
-        if (liveOn()) return   // live mode does its own listening, only while a call is on
+        if (live.active) return   // live mode does its own listening, only while a call is on
         if (handsFree && radioPlaying()) return   // radio on: only a tap gets him listening
         if (!visible || (handsFree && quietForCall) || state != State.IDLE) return
         quietForCall = false   // a tap to talk means he wants Rusty again
@@ -532,7 +534,6 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                 "Name: ${brain.name()}",
                 "Comment on WhatsApp voice notes: " + if (prefs.getBoolean(KEY_NOTE_COMMENTS, true)) "ON" else "OFF",
                 "Swearing: " + if (prefs.getBoolean(Brain.KEY_SWEARING, true)) "ON (tap for clean mode when kids are in)" else "OFF – clean mode",
-                "Talking: " + if (liveOn()) "LIVE call (tap me to ring, tap to hang up) – tap for normal" else "normal – tap to switch to live call",
                 "Settings page (change name, gender, voice, personality from your iPhone)",
                 "Forget this chat",
             )) { _, i ->
@@ -568,15 +569,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
                         prefs.edit().putBoolean(Brain.KEY_SWEARING, on).apply()
                         view.say(if (on) "Gloves off, then." else "Clean mode. I'll mind me language.")
                     }
-                    10 -> {
-                        val on = !liveOn()
-                        if (!on && live.active) live.stop("Hung up")
-                        prefs.edit().putBoolean(LiveRusty.KEY_LIVE, on).apply()
-                        ears.stop(); setState(State.IDLE)
-                        if (on) view.say("Live mode. Tap me to ring, tap again to hang up. I hang up myself after 45 seconds of quiet.")
-                        else { view.say("Back to normal."); if (mode != MODE_TAP) startListening(handsFree = true) }
-                    }
-                    11 -> settingsPageInfo()
+                    10 -> settingsPageInfo()
                     else -> { brain.forget(); view.say("Fresh start.") }
                 }
             }
