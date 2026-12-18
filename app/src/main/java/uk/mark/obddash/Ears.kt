@@ -46,6 +46,8 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
         fun onDone(text: String?, error: String?)
     }
 
+    init { moveToPhoneMic(prefs) }
+
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var busy = false
     /** Bumped on every listen/stop, so an old listen that's still winding down knows it's finished with. */
@@ -578,6 +580,16 @@ class Ears(private val context: Context, private val prefs: SharedPreferences) {
     }
 
     companion object {
+        private const val KEY_MIC_MOVED = "micMovedToPhone"
+
+        /** Once only: if the mic was left on "car radio", put it on the phone's own mic. */
+        fun moveToPhoneMic(prefs: SharedPreferences) {
+            if (prefs.getBoolean(KEY_MIC_MOVED, false)) return
+            val e = prefs.edit().putBoolean(KEY_MIC_MOVED, true)
+            if (prefs.getString(KEY_MIC, MIC_PHONE) == MIC_CAR) e.putString(KEY_MIC, MIC_PHONE)
+            e.apply()
+        }
+
         private const val RATE = 16000
         const val KEY_MIC = "companionMic2"
         const val KEY_OPENAI = "openaiKey"

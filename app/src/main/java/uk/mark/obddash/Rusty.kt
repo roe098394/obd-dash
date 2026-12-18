@@ -309,7 +309,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
 
     // ---------- Talking ----------
 
-    /** Hidden: tap the phone temperature 3 times. Live call through the car radio's mic. */
+    /** Hidden: tap the phone temperature 3 times. Live call, using whichever mic is picked in settings (phone by default). */
     fun secretCall() {
         if (live.active) { live.stop("Hung up"); return }
         if (act.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -319,7 +319,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
         ears.stop(); ears.releaseMic(); voice.stop(); setState(State.IDLE)
         view.play(RustyView.Clip.LISTENING)
         live.attach(act)
-        live.start(car = true)
+        live.start(car = ears.wantsCarMic())
     }
 
     fun talkPressed() {

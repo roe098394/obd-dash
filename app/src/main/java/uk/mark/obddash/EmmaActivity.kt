@@ -26,10 +26,10 @@ import android.widget.TextView
  * Loads app.nuancelabs.ai, presses "Start conversation" by itself, and lets the page use the
  * mic and camera without asking. Sign in once in here and the login is kept.
  *
- * Driving: car radio's mic and speakers, face covered (the radio shows its call screen anyway).
- * Stopped for 5 s: switches to the phone's own mic and loudspeaker, which drops the radio's
- * call link so the radio goes back to the mirrored screen and her face shows. Pull away and
- * it goes straight back to the car mic.
+ * Voice only, face covered. Follows Rusty's Microphone setting:
+ *  - phone (default): the phone's own mic, with her voice played like music over the radio's
+ *    Bluetooth. No call link, so the radio doesn't show its call screen.
+ *  - car radio: the radio's hands-free mic and speakers, like a phone call.
  */
 class EmmaActivity : Activity() {
     private lateinit var web: WebView
@@ -38,9 +38,12 @@ class EmmaActivity : Activity() {
     private var clicks = 0
     private val am by lazy { getSystemService(AUDIO_SERVICE) as android.media.AudioManager }
     private val audioThread = java.util.concurrent.Executors.newSingleThreadExecutor()
-    /** true = car radio mic/speakers, false = phone mic/loudspeaker, null = not set yet. */
-    private var carAudio: Boolean? = null
-    private var stoppedSince = 0L
+    private var carLinkOpen = false
+    private val useCarMic by lazy {
+        val prefs = getSharedPreferences("dash", MODE_PRIVATE)
+        Ears.moveToPhoneMic(prefs)
+        prefs.getString(Ears.KEY_MIC, Ears.MIC_PHONE) == Ears.MIC_CAR
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,15 +80,14 @@ class EmmaActivity : Activity() {
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         root.addView(web, FrameLayout.LayoutParams(-1, -1))
 
-        // Covers her face while moving. The call carries on underneath, voice only.
+        // Covers her face. The call carries on underneath, voice only.
         cover = TextView(this).apply {
             setBackgroundColor(Color.BLACK)
             setTextColor(Color.WHITE)
             textSize = 26f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            text = "Emma\n\nVoice only (car mic)"
-            visibility = View.GONE
+            text = "Emma\n\nVoice only (" + (if (useCarMic) "car mic" else "phone mic") + ")"
             isClickable = true // stops taps reaching the page underneath
         }
         root.addView(cover, FrameLayout.LayoutParams(-1, -1))
@@ -110,7 +112,7 @@ class EmmaActivity : Activity() {
             or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION)
 
         web.loadUrl(URL)
-        handler.post(watchSpeed)
+        handler.post(keepAudio)
     }
 
     /** Looks for the "Start conversation" button and presses it. Tries for about 15 seconds. */
@@ -127,21 +129,11 @@ class EmmaActivity : Activity() {
         }
     }
 
-    /**
-     * Moving: car mic, face covered. Stopped 5 s: phone mic, face shown.
-     * The wait stops it flipping back and forth at traffic lights.
-     */
-    private val watchSpeed = object : Runnable {
+    /** Opens the car link once, or keeps checking the call hasn't wandered off the phone's mic. */
+    private val keepAudio = object : Runnable {
         override fun run() {
-            val now = System.currentTimeMillis()
-            val moving = (Places.mphNow() ?: 0) > 2
-            if (moving) stoppedSince = 0L else if (stoppedSince == 0L) stoppedSince = now
-            val wantCar = true   // always the car radio's mic and speakers (no video)
-            if (wantCar != carAudio) {
-                carAudio = wantCar
-                audioThread.execute { if (wantCar) carMic() else phoneMic() }
-            }
-            cover.visibility = if (wantCar) View.VISIBLE else View.GONE
+            if (!useCarMic) audioThread.execute { phoneMic() }
+            else if (!carLinkOpen) { carLinkOpen = true; audioThread.execute { carMic() } }
             handler.postDelayed(this, 1000)
         }
     }
@@ -163,20 +155,19 @@ class EmmaActivity : Activity() {
         } catch (_: Exception) {}
     }
 
-    /** Phone's own mic and loudspeaker; closes the radio's call link so it shows the mirror again. */
+    /**
+     * Phone's own mic, sound over the radio's music link. The web page flips the phone into call
+     * mode when the call starts (which would open the radio's call link or use the phone's
+     * loudspeaker), so this is run every second and puts it back whenever that's happened.
+     */
     @Suppress("DEPRECATION")
     private fun phoneMic() {
         try {
-            am.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                am.availableCommunicationDevices
-                    .firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                    ?.let { am.setCommunicationDevice(it) }
-            } else {
-                am.isBluetoothScoOn = false
-                am.stopBluetoothSco()
-                am.isSpeakerphoneOn = true   // loudspeaker, not the earpiece
-            }
+            if (am.mode == android.media.AudioManager.MODE_NORMAL && !am.isBluetoothScoOn && !am.isSpeakerphoneOn) return
+            audioBack()
+            // The web page may have opened the call link through the app-wide audio manager.
+            if (android.os.Build.VERSION.SDK_INT < 31)
+                (applicationContext.getSystemService(AUDIO_SERVICE) as android.media.AudioManager).stopBluetoothSco()
         } catch (_: Exception) {}
     }
 

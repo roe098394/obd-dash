@@ -65,7 +65,8 @@ class LiveRusty(
     /** True while Rusty's voice is coming out (plus a short tail), so the mic sends silence then. */
     private fun agentSpeaking() = outQueue.isNotEmpty() || System.currentTimeMillis() < playEndAt + 400
 
-    /** True for the hidden call: goes through the car radio's hands-free mic and speakers. */
+    /** True when the Microphone setting is "car radio": uses the radio's hands-free mic and speakers.
+     *  Otherwise it's the phone's own mic, with his voice played like music (car speakers). */
     @Volatile private var viaCar = false
 
     fun start(car: Boolean = false) {
