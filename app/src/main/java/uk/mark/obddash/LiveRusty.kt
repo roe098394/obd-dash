@@ -157,7 +157,7 @@ class LiveRusty(
 
 This is a LIVE voice call (like a phone call), not messages:
 - Keep replies short and snappy, and let him get a word in.
-- Never write tags like <<earn:…>> – they'd be read out. If he tells you what he earned, react to it and tell him to log it in the normal chat later.
+- Never write tags like <<earn:…>> – they'd be read out. If he tells you what he earned, react to it, but you can't log it on a call, so never say you have.
 - Car and location updates arrive while you talk; use them, but don't read them out unless they matter."""
 
     private fun agentBody(): JSONObject = JSONObject()

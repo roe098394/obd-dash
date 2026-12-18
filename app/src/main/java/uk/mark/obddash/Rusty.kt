@@ -22,9 +22,9 @@ import java.util.Calendar
  * Claude is the brain, ElevenLabs (or the phone) the voice and ears, and [RustyView] shows his
  * animated clips: idle, listening, talking.
  *
- * Tap him (or press the phone temperature once) to talk, tap again to send; long-press for his
- * settings. There's no wake word or always-listening any more: those sent every scrap of car
- * noise to ElevenLabs to be typed out and ate the credits, so he only listens after a press.
+ * Press the phone temperature 3 times fast to ring him for a live call – that's the only way he
+ * listens (plus REPLY for WhatsApp). Tapping him hangs up or shuts him up; long-press for his
+ * settings. No wake word or one-press questions any more: they ate the ElevenLabs credits.
  */
 class Rusty(private val act: Activity, private val prefs: SharedPreferences, private val view: RustyView) {
 
@@ -44,7 +44,6 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
 
     /** Live chat mode: a proper back-and-forth call through ElevenLabs instead of tap/answer. */
     /** Live calls are only rung from the hidden temperature triple-tap now. */
-    private fun liveOn() = false
     private val live by lazy {
         LiveRusty(prefs, brain, { voice.voiceId() }, object : LiveRusty.Events {
             override fun status(text: String?) { view.status(text) }
@@ -93,7 +92,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     }
 
     init {
-        view.setOnClickListener { talkPressed() }
+        view.setOnClickListener { tapped() }
         view.setOnLongClickListener { settings(); true }
         act.registerReceiver(powerReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
@@ -148,7 +147,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
 
     /** The dash forwards the mic permission answer here. */
     fun onMicPermission(granted: Boolean) {
-        if (granted) startListening(mode != MODE_TAP) else view.status("I need the microphone to hear you")
+        if (granted) view.status(RING_HINT) else view.status("I need the microphone to hear you")
     }
 
     // ---------- Warnings / night ----------
@@ -296,8 +295,6 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     fun isFree() = visible && state == State.IDLE && !commentPending
 
     /** He's waiting for the rest of a question after a press, so the next press means "send". */
-    fun waitingToSend() = state == State.LISTENING && !listeningHandsFree
-
     private var lastNoteComment = 0L
 
     /** Has Claude pass one cheeky comment on what's happening on the road, if he's free. */
@@ -322,45 +319,22 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
         live.start(car = ears.wantsCarMic())
     }
 
-    fun talkPressed() {
-        if (live.active) { live.stop("Hung up"); return }   // tap me to hang up the hidden call
-        if (liveOn()) {
-            // Live mode: a tap rings Rusty, another tap hangs up.
-            if (live.active) { live.stop("Hung up"); return }
-            if (act.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                act.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
-                return
-            }
-            ears.stop(); ears.releaseMic(); voice.stop(); setState(State.IDLE)
-            view.play(RustyView.Clip.LISTENING)
-            live.start()
-            return
-        }
+    /** A tap never starts him listening: it hangs up, shuts him up, or sends a WhatsApp reply. */
+    fun tapped() {
+        if (live.active) { live.stop("Hung up"); return }
         when (state) {
             State.TALKING -> { voice.stop(); ears.releaseMic(); setState(State.IDLE); afterReply() }
-            State.LISTENING -> {
-                if (!listeningHandsFree) {
-                    // Second tap: he's finished – send it now, like a WhatsApp voice note.
-                    ears.finishNow()
-                    view.status("Sending…")
-                    return
-                }
-                ears.stop()
-                setState(State.IDLE)
-                if (listeningHandsFree) {
-                    // Waiting in the background: a tap means "I'm talking to you now".
-                    lastPress = System.currentTimeMillis()
-                    startListening(handsFree = false)
-                }
-            }
+            State.LISTENING -> if (dictating) { ears.finishNow(); view.status("Sending…") }
             State.THINKING -> {}
-            State.IDLE -> {
-                // A tap counts as saying his name, so no wake word needed.
-                lastPress = System.currentTimeMillis()
-                ears.stop()
-                startListening(handsFree = false)
-            }
+            State.IDLE -> view.status(RING_HINT)
         }
+    }
+
+    /** One press on the temperature: only hangs up a call. Returns true if it did. */
+    fun hangUp(): Boolean {
+        if (!live.active) return false
+        live.stop("Hung up")
+        return true
     }
 
     private fun startListening(handsFree: Boolean) {
@@ -672,6 +646,7 @@ class Rusty(private val act: Activity, private val prefs: SharedPreferences, pri
     }
 
     companion object {
+        private const val RING_HINT = "Press the temperature 3 times to ring me"
         const val KEY_MODE = "companionMode"
         const val KEY_NOTE_COMMENTS = "companionNoteComments"
         const val MODE_TAP = "tap"

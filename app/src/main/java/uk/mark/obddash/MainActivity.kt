@@ -2494,8 +2494,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         v.isClickable = true
         v.setOnClickListener {
             if (!::rusty.isInitialized) return@setOnClickListener
-            // Already listening for a question: this press sends it straight away.
-            if (tempTaps == 0 && rusty.waitingToSend()) { rusty.talkPressed(); return@setOnClickListener }
+            if (rusty.hangUp()) { tempTaps = 0; return@setOnClickListener }
             tempTaps++
             tempDecide?.let { uiHandler.removeCallbacks(it) }
             if (tempTaps >= 3) {
@@ -2503,11 +2502,8 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
                 rusty.secretCall()
                 return@setOnClickListener
             }
-            // Wait a moment to see whether more presses are coming before treating it as one.
-            val r = Runnable {
-                tempTaps = 0
-                rusty.talkPressed()
-            }
+            // Fewer than 3 presses does nothing: just forget them after a moment.
+            val r = Runnable { tempTaps = 0 }
             tempDecide = r
             uiHandler.postDelayed(r, TEMP_TAP_WAIT_MS)
         }
@@ -2969,8 +2965,8 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             setPadding(0, 0, dp(14f), 0)
         }
         info.addView(tempText)
-        // The temperature is Rusty's button: press once to ask him something (press again to send),
-        // press 3 times fast to ring his live call (one press during the call hangs up).
+        // The temperature is Rusty's button: press 3 times fast to ring his live call
+        // (one press during the call hangs up).
         tempButton(tempText)
         xmasText = TextView(this).apply {
             setTextColor(Color.rgb(255, 80, 80))
@@ -3494,7 +3490,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         const val INFO_DP = 40f
         const val KM_TO_MI = 0.621371
         const val KEY_ROAD_ALERTS = "roadAlerts"
-        /** How long after a press on the temperature to wait for a 2nd/3rd before acting on it. */
+        /** How long after a press on the temperature to wait for the next one before forgetting it. */
         private const val TEMP_TAP_WAIT_MS = 500L
         const val CLAUDE_PKG = "com.anthropic.claude"
         const val WA_CALL_MIME = "vnd.android.cursor.item/vnd.com.whatsapp.voip.call"
