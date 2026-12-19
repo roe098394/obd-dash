@@ -195,6 +195,7 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         buildUi()
         startPhotoWatch()
         Hotspot.load(prefs)
+        JustEat.load(prefs)
         watchWifi()
         val bat = registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         // Battery-level updates can be held back while the screen is off, so also listen for the
@@ -541,6 +542,67 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             releaseLandscape()
             statusText.text = "Couldn't find Google Maps on this phone – is it installed?"
         }
+    }
+
+    // ---------- Just Eat button ----------
+
+    private fun openJustEat() {
+        if (!JustEat.hasLogin) {
+            justEatLogin(openAfter = true)
+            return
+        }
+        val i = JustEat.launchIntent(this)
+        if (i == null) {
+            statusText.text = "Couldn't find the Just Eat Courier app on this phone – is it installed on this profile?"
+            return
+        }
+        UsbPopupService.armJustEat()
+        holdLandscape()
+        try {
+            startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            statusText.text = if (UsbPopupService.isOn(this)) "Just Eat: signing you in…"
+                else "Turn on the auto-tap helper in Setup so Just Eat can sign in for you"
+        } catch (_: Exception) {
+            JustEat.disarm()
+            releaseLandscape()
+            statusText.text = "Couldn't open Just Eat"
+        }
+    }
+
+    private fun justEatLogin(openAfter: Boolean) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20f), dp(8f), dp(20f), 0)
+        }
+        val email = android.widget.EditText(this).apply {
+            setText(JustEat.email)
+            hint = "Email"
+            setSingleLine()
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+        }
+        val pass = android.widget.EditText(this).apply {
+            setText(JustEat.password)
+            hint = "Password"
+            setSingleLine()
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        box.addView(TextView(this).apply { text = "Just Eat Courier email" })
+        box.addView(email)
+        box.addView(TextView(this).apply { text = "Password (kept encrypted on this phone only)" })
+        box.addView(pass)
+        AlertDialog.Builder(this)
+            .setTitle("Just Eat login")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val e = email.text.toString().trim()
+                val p = pass.text.toString()
+                if (e.isEmpty() || p.isEmpty()) return@setPositiveButton
+                JustEat.save(prefs, e, p)
+                statusText.text = "Just Eat login saved"
+                if (openAfter) openJustEat()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // ---------- Scan an address off the iPhone ----------
@@ -2997,6 +3059,10 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             text = "Starting…"
         }
         bar.addView(button("Maps") { openMaps() })
+        // Just Eat Courier: tap to open (and auto sign in), hold to save the login.
+        val jeButton = button("Just Eat") { openJustEat() }
+        jeButton.setOnLongClickListener { justEatLogin(openAfter = false); true }
+        bar.addView(jeButton)
         // Point the phone's camera at the address on the iPhone -> Google Maps.
         scanButton = button("Scan") { scanPressed() }
         bar.addView(scanButton)

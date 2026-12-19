@@ -21,6 +21,9 @@ class UsbPopupService : AccessibilityService() {
 
     private var lastTap = 0L
 
+    // Just Eat button: fills the login and shows the big code keypad (only while armed).
+    private val justEat by lazy { JustEatHelper(this) }
+
     // Hotspot helper state, reset for each press of the button.
     private var hsAttempt = 0L
     private var hsSwitchDone = false
@@ -35,6 +38,7 @@ class UsbPopupService : AccessibilityService() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        justEat.hidePad()
         super.onDestroy()
     }
 
@@ -42,6 +46,7 @@ class UsbPopupService : AccessibilityService() {
         if (event.packageName == packageName) return
         val root = rootInActiveWindow ?: return
         if (Hotspot.pending && helpHotspot(root)) return
+        if (justEat.onScreen(root)) return
         if (System.currentTimeMillis() < waCallUntil && helpWhatsAppCall(root)) return
         val texts = mutableListOf<String>()
         collect(root, texts, 0)
@@ -214,6 +219,12 @@ class UsbPopupService : AccessibilityService() {
 
         fun closeWifiScreen() {
             instance?.closeWifiScreen()
+        }
+
+        /** Arms the Just Eat login/code helper for the next few minutes. */
+        fun armJustEat() {
+            JustEat.arm()
+            instance?.justEat?.reset()
         }
 
         /** Switch the screen off (like a press of the power button). Needs Android 9+ and this service on. */
