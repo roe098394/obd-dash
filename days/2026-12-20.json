@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-20",
+  "miles": 0.9,
+  "driveMins": 2,
+  "idleMins": 1,
+  "fuelLitres": 0.13,
+  "fuelCost": 0.18,
+  "fuelBought": 0,
+  "fuelPrice": 144.7,
+  "workStart": "08:25",
+  "workEnd": "08:29",
+  "workMins": 4,
+  "tankLitres": 4.9,
+  "tankSize": 35,
+  "milesLeft": 49,
+  "updated": "2026-12-20T08:30:01+0000"
+}
