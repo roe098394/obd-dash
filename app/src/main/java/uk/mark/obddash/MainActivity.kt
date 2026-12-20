@@ -3063,6 +3063,8 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         val jeButton = button("Just Eat") { openJustEat() }
         jeButton.setOnLongClickListener { justEatLogin(openAfter = false); true }
         bar.addView(jeButton)
+        // Christmas buy-in checklist (sleigh page), built into the app so it works offline.
+        bar.addView(button("Xmas") { startActivity(android.content.Intent(this, XmasActivity::class.java)) })
         // Point the phone's camera at the address on the iPhone -> Google Maps.
         scanButton = button("Scan") { scanPressed() }
         bar.addView(scanButton)

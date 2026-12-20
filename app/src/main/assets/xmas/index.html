@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Christmas Buy-In — Dash</title>
+<style>
+  :root{
+    --red:#c8322b; --green:#1f7a3f; --gold:#e8b63b; --cream:#fff7e8;
+    --ink:#2a1a12; --panel:rgba(255,255,255,.08);
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{margin:0;height:100%;}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+    color:var(--cream);
+    background:
+      radial-gradient(1200px 600px at 80% -10%, #1c4a3a 0%, transparent 60%),
+      radial-gradient(900px 500px at 10% 110%, #5a1414 0%, transparent 55%),
+      linear-gradient(160deg,#0e2a24 0%, #15322a 40%, #3a1414 100%);
+    overflow:hidden;
+    -webkit-user-select:none;user-select:none;
+  }
+  #snow{position:fixed;inset:0;pointer-events:none;z-index:0;}
+  .wrap{position:relative;z-index:1;display:flex;height:100vh;gap:0;}
+  /* LEFT: sleigh + progress */
+  .stageCol{flex:1.05;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:14px 10px;}
+  .title{font-size:clamp(18px,2.4vw,30px);font-weight:800;letter-spacing:.3px;text-align:center;margin:0 0 2px;}
+  .title .b{color:var(--gold);}
+  .sub{font-size:clamp(11px,1.3vw,15px);opacity:.8;margin:0 0 8px;text-align:center;}
+  .sleighStage{position:relative;width:min(96%,620px);aspect-ratio:1000/614;}
+  .sleighImg{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;filter:drop-shadow(0 12px 18px rgba(0,0,0,.45));}
+  .pile{position:absolute;inset:0;}
+  .pile .p{position:absolute;width:13%;transform-origin:50% 100%;opacity:0;
+    transition:opacity .35s ease, transform .45s cubic-bezier(.2,1.3,.4,1);filter:drop-shadow(0 4px 4px rgba(0,0,0,.35));}
+  .pile .p.show{opacity:1;}
+  .full{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transform:scale(.6) translateY(10%);
+    transition:opacity .7s ease, transform .9s cubic-bezier(.2,1.2,.3,1);pointer-events:none;
+    filter:drop-shadow(0 12px 18px rgba(0,0,0,.45));}
+  .full.show{opacity:1;transform:scale(1) translateY(0);}
+  .progress{width:min(96%,620px);margin-top:12px;}
+  .bar{height:16px;border-radius:999px;background:rgba(255,255,255,.14);overflow:hidden;box-shadow:inset 0 1px 3px rgba(0,0,0,.4);}
+  .fill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,var(--green),var(--gold));transition:width .5s ease;}
+  .pcounts{display:flex;justify-content:space-between;align-items:baseline;margin-top:7px;font-weight:700;}
+  .pcounts .big{font-size:clamp(16px,2vw,22px);}
+  .pcounts .money{color:var(--gold);}
+  .finale{height:26px;text-align:center;font-weight:800;color:var(--gold);font-size:clamp(14px,1.8vw,20px);opacity:0;transition:opacity .5s;margin-top:4px;}
+  .finale.show{opacity:1;}
+  /* RIGHT: checklist */
+  .listCol{flex:1;min-width:0;background:rgba(0,0,0,.22);backdrop-filter:blur(2px);
+    border-left:3px solid rgba(232,182,59,.45);display:flex;flex-direction:column;}
+  .listHead{padding:12px 16px 8px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex:0 0 auto;}
+  .listHead h2{margin:0;font-size:clamp(15px,1.8vw,20px);}
+  .reset{background:rgba(255,255,255,.12);color:var(--cream);border:1px solid rgba(255,255,255,.25);
+    border-radius:999px;padding:8px 14px;font-size:13px;font-weight:700;}
+  .scroll{flex:1 1 auto;overflow-y:auto;padding:0 10px 18px;-webkit-overflow-scrolling:touch;}
+  .day{margin:10px 6px 4px;}
+  .dayHead{display:flex;align-items:center;justify-content:space-between;
+    font-weight:800;font-size:clamp(14px,1.6vw,18px);padding:6px 6px;border-bottom:2px solid rgba(232,182,59,.4);}
+  .dayHead .dtot{color:var(--gold);font-variant-numeric:tabular-nums;}
+  .dayHead.done .dname::after{content:" ✓";color:#7CFC9A;}
+  .row{display:flex;align-items:center;gap:14px;padding:14px 8px;border-bottom:1px solid rgba(255,255,255,.08);cursor:pointer;}
+  .row:active{background:rgba(255,255,255,.06);}
+  .box{flex:0 0 auto;width:34px;height:34px;border-radius:9px;border:3px solid rgba(255,255,255,.5);
+    display:flex;align-items:center;justify-content:center;font-size:22px;color:#fff;background:transparent;transition:.15s;}
+  .row.on .box{background:var(--green);border-color:var(--green);}
+  .row.on .name{opacity:.5;text-decoration:line-through;}
+  .meta{flex:1 1 auto;min-width:0;}
+  .name{font-size:clamp(14px,1.6vw,18px);font-weight:600;line-height:1.15;}
+  .who{font-size:12px;opacity:.65;}
+  .cost{flex:0 0 auto;font-weight:800;color:var(--gold);font-variant-numeric:tabular-nums;font-size:clamp(14px,1.6vw,18px);}
+  .confetti{position:fixed;top:-20px;width:11px;height:16px;z-index:5;pointer-events:none;border-radius:2px;}
+  @media (max-width:760px){
+    .wrap{flex-direction:column;height:auto;min-height:100vh;overflow:auto;}
+    .listCol{border-left:none;border-top:3px solid rgba(232,182,59,.45);}
+    .scroll{max-height:none;}
+    body{overflow:auto;}
+  }
+</style>
+</head>
+<body>
+<canvas id="snow"></canvas>
+<div class="wrap">
+  <div class="stageCol">
+    <h1 class="title">🎄 Christmas <span class="b">Buy-In</span></h1>
+    <p class="sub">Tick it off — fill the sleigh by Christmas Eve</p>
+    <div class="sleighStage">
+      <img class="sleighImg" src="assets/sleigh_empty.png" alt="sleigh">
+      <div class="pile" id="pile"></div>
+      <img class="full" id="full" src="assets/sleigh_full.png" alt="full sleigh">
+    </div>
+    <div class="progress">
+      <div class="bar"><div class="fill" id="fill"></div></div>
+      <div class="pcounts">
+        <span class="big"><span id="done">0</span> / <span id="tot">0</span> in the sleigh</span>
+        <span class="money">£<span id="spent">0</span> of £<span id="all">0</span></span>
+      </div>
+      <div class="finale" id="finale">🎅 That's the lot — Merry Christmas, Mark!</div>
+    </div>
+  </div>
+  <div class="listCol">
+    <div class="listHead">
+      <h2>The list</h2>
+      <button class="reset" id="reset">Reset</button>
+    </div>
+    <div class="scroll" id="list"></div>
+  </div>
+</div>
+<script>
+const ITEMS=[
+ {d:"Sunday",n:"Tablet",w:"Chloe",c:150},
+ {d:"Monday",n:"Main present",w:"Amelia",c:100},
+ {d:"Monday",n:"Wrapping paper, tape & tags",w:"",c:10},
+ {d:"Monday",n:"Batteries",w:"",c:6},
+ {d:"Monday",n:"Stocking fillers",w:"Kids",c:40},
+ {d:"Tuesday",n:"Smellies (aftershave & gift sets)",w:"Brandon",c:100},
+ {d:"Tuesday",n:"Present",w:"Laura",c:50},
+ {d:"Wednesday",n:"Bluey Fuzzies",w:"Chloe",c:20},
+ {d:"Wednesday",n:"Stitch Mash'ems",w:"Chloe",c:3},
+ {d:"Wednesday",n:"Squishmallow",w:"Chloe",c:7},
+ {d:"Wednesday",n:"Minecraft plush",w:"Chloe",c:8},
+ {d:"Wednesday",n:"Labubu",w:"Chloe",c:25},
+ {d:"Wednesday",n:"Baby Three cat",w:"Chloe",c:15},
+ {d:"Wednesday",n:"Blippi plush",w:"Chloe",c:16},
+ {d:"Wednesday",n:"Present",w:"My mum",c:30},
+ {d:"Wednesday",n:"Turkey / joint",w:"",c:25},
+ {d:"Wednesday",n:"Pigs in blankets & stuffing",w:"",c:8},
+ {d:"Wednesday",n:"Christmas pud & mince pies",w:"",c:8},
+ {d:"Thursday",n:"Present",w:"Laura's mum",c:30},
+ {d:"Thursday",n:"Cheese & butter",w:"",c:12},
+ {d:"Thursday",n:"Crackers, nuts & chocolates",w:"",c:20},
+ {d:"Thursday",n:"Drinks (pop, juice, wine/beer)",w:"",c:30},
+ {d:"Thursday",n:"Crisps & nibbles",w:"",c:12},
+ {d:"Thursday",n:"Trimmings (gravy, cranberry, sauces)",w:"",c:8},
+ {d:"Thursday",n:"Veg (spuds, carrots, sprouts, parsnips)",w:"",c:12},
+ {d:"Thursday",n:"Bread & milk",w:"",c:6},
+ {d:"Thursday",n:"Treat for Honey",w:"Honey",c:3},
+ {d:"Thursday",n:"Pot noodles",w:"Brandon",c:3},
+ {d:"Thursday",n:"Anything forgotten",w:"",c:15},
+];
+const DAYS=["Sunday","Monday","Tuesday","Wednesday","Thursday"];
+const KEY="xmas_buyin_v1";
+let state;
+try{state=JSON.parse(localStorage.getItem(KEY))||{};}catch(e){state={};}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(state));}catch(e){}}
+
+// pile slot layout (over the sleigh seat) — x%,y% of stage, scale, rotation
+const SLOTS=[
+ [47,40,1.0,-4],[56,41,1.05,5],[41,38,.92,-8],[62,39,.95,7],
+ [51,33,1.0,0],[45,30,.9,-6],[58,31,.92,6],[52,26,.95,-3],
+ [40,44,.85,-10],[64,43,.88,9],[48,22,.9,2],[56,22,.88,-5],
+ [52,18,.86,0],[44,20,.82,-7]
+];
+const MAXP=SLOTS.length;
+const pile=document.getElementById('pile');
+const pEls=SLOTS.map((s,i)=>{
+  const img=document.createElement('img');
+  img.className='p';img.src=`assets/present${(i%8)+1}.png`;
+  img.style.left=s[0]+'%';img.style.top=s[1]+'%';
+  img.style.transform=`translate(-50%,-50%) scale(${s[2]}) rotate(${s[3]}deg)`;
+  pile.appendChild(img);return img;
+});
+
+const listEl=document.getElementById('list');
+function money(x){return x.toLocaleString('en-GB');}
+const total=ITEMS.reduce((a,b)=>a+b.c,0);
+document.getElementById('tot').textContent=ITEMS.length;
+document.getElementById('all').textContent=money(total);
+
+function build(){
+  listEl.innerHTML='';
+  DAYS.forEach(day=>{
+    const idxs=ITEMS.map((it,i)=>[it,i]).filter(x=>x[0].d===day);
+    if(!idxs.length)return;
+    const dtot=idxs.reduce((a,x)=>a+x[0].c,0);
+    const sec=document.createElement('div');sec.className='day';
+    const head=document.createElement('div');head.className='dayHead';head.dataset.day=day;
+    head.innerHTML=`<span class="dname">${day}</span><span class="dtot">£${money(dtot)}</span>`;
+    sec.appendChild(head);
+    idxs.forEach(([it,i])=>{
+      const row=document.createElement('div');row.className='row';row.dataset.i=i;
+      row.innerHTML=`<div class="box">✓</div>
+        <div class="meta"><div class="name">${it.n}</div>${it.w?`<div class="who">for ${it.w}</div>`:''}</div>
+        <div class="cost">£${money(it.c)}</div>`;
+      row.addEventListener('click',()=>toggle(i,row));
+      sec.appendChild(row);
+    });
+    listEl.appendChild(sec);
+  });
+  refresh(true);
+}
+function toggle(i,row){
+  state[i]=!state[i];save();
+  row.classList.toggle('on',!!state[i]);
+  refresh(false);
+  if(state[i])ding();
+}
+function refresh(initial){
+  // rows
+  document.querySelectorAll('.row').forEach(r=>{r.classList.toggle('on',!!state[r.dataset.i]);});
+  const count=ITEMS.filter((_,i)=>state[i]).length;
+  const spent=ITEMS.reduce((a,b,i)=>a+(state[i]?b.c:0),0);
+  document.getElementById('done').textContent=count;
+  document.getElementById('spent').textContent=money(spent);
+  document.getElementById('fill').style.width=(count/ITEMS.length*100)+'%';
+  // pile
+  const show=Math.min(count,MAXP);
+  pEls.forEach((el,k)=>el.classList.toggle('show',k<show));
+  // day complete markers
+  DAYS.forEach(day=>{
+    const idxs=ITEMS.map((it,i)=>[it,i]).filter(x=>x[0].d===day).map(x=>x[1]);
+    const done=idxs.every(i=>state[i]);
+    const head=document.querySelector(`.dayHead[data-day="${day}"]`);
+    if(head)head.classList.toggle('done',done);
+  });
+  // finale
+  const all=count===ITEMS.length;
+  document.getElementById('full').classList.toggle('show',all);
+  document.getElementById('finale').classList.toggle('show',all);
+  if(all&&!initial)burst();
+}
+document.getElementById('reset').addEventListener('click',()=>{
+  if(confirm('Clear all ticks and start the list fresh?')){state={};save();refresh(false);}
+});
+
+// sound (soft ding via WebAudio; ignored if blocked)
+let actx;
+function ding(){
+  try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();
+    const o=actx.createOscillator(),g=actx.createGain();
+    o.type='sine';o.frequency.value=880;o.connect(g);g.connect(actx.destination);
+    g.gain.setValueAtTime(.0001,actx.currentTime);
+    g.gain.exponentialRampToValueAtTime(.25,actx.currentTime+.01);
+    g.gain.exponentialRampToValueAtTime(.0001,actx.currentTime+.45);
+    o.start();o.frequency.exponentialRampToValueAtTime(1320,actx.currentTime+.12);
+    o.stop(actx.currentTime+.46);
+  }catch(e){}
+}
+// confetti
+function burst(){
+  const cols=['#c8322b','#1f7a3f','#e8b63b','#ffffff','#3b6fe8'];
+  for(let i=0;i<90;i++){
+    const c=document.createElement('div');c.className='confetti';
+    c.style.left=Math.random()*100+'vw';
+    c.style.background=cols[i%cols.length];
+    c.style.transform=`rotate(${Math.random()*360}deg)`;
+    document.body.appendChild(c);
+    const dur=2200+Math.random()*1800, x=(Math.random()*2-1)*140;
+    c.animate([{transform:`translate(0,0) rotate(0deg)`,opacity:1},
+               {transform:`translate(${x}px,105vh) rotate(${720+Math.random()*720}deg)`,opacity:1}],
+              {duration:dur,easing:'ease-in'});
+    setTimeout(()=>c.remove(),dur);
+  }
+}
+// snow
+const cv=document.getElementById('snow'),ctx=cv.getContext('2d');
+let W,H,flakes;
+function sz(){W=cv.width=innerWidth;H=cv.height=innerHeight;
+  flakes=Array.from({length:70},()=>({x:Math.random()*W,y:Math.random()*H,r:1+Math.random()*2.5,s:.4+Math.random()*1,d:Math.random()*2*Math.PI}));}
+sz();addEventListener('resize',sz);
+(function snow(){ctx.clearRect(0,0,W,H);ctx.fillStyle='rgba(255,255,255,.75)';
+  flakes.forEach(f=>{f.y+=f.s;f.x+=Math.sin(f.d+=.01)*.4;if(f.y>H){f.y=-5;f.x=Math.random()*W;}
+    ctx.beginPath();ctx.arc(f.x,f.y,f.r,0,7);ctx.fill();});requestAnimationFrame(snow);})();
+
+build();
+</script>
+</body>
+</html>
