@@ -1,17 +1,17 @@
 {
   "date": "2026-12-21",
-  "miles": 62.6,
-  "driveMins": 145,
+  "miles": 66.8,
+  "driveMins": 154,
   "idleMins": 15,
-  "fuelLitres": 5.85,
-  "fuelCost": 8.47,
+  "fuelLitres": 6.2,
+  "fuelCost": 8.97,
   "fuelBought": 20,
   "fuelPrice": 144.7,
   "workStart": "09:40",
-  "workEnd": "14:18",
-  "workMins": 277,
-  "tankLitres": 12.1,
+  "workEnd": "14:34",
+  "workMins": 293,
+  "tankLitres": 11.7,
   "tankSize": 35,
-  "milesLeft": 122,
-  "updated": "2026-12-21T14:18:08+0000"
+  "milesLeft": 119,
+  "updated": "2026-12-21T14:34:48+0000"
 }
