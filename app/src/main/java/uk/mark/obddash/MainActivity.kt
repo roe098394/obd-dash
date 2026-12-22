@@ -2769,12 +2769,15 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         val given = RadioLink.givenAway(prefs)
         iphoneButton.text = if (given) "📱 iPhone" else "📱 Car"
         (iphoneButton.background as? BevelDrawable)?.indicator = if (given) Look.AMBER else Look.OFF
+        iphoneButton.invalidate()
         iphoneButton.contentDescription = if (given) "Radio is on the iPhone – tap to take it back" else "Give the radio to the iPhone"
     }
 
     private fun iphonePressed() {
         statusText.text = if (RadioLink.givenAway(prefs)) "Taking the radio back…" else "Handing the radio to the iPhone…"
+        iphoneButton.isEnabled = false // a second tap mid-swap would only confuse it
         RadioLink.toggle(this, prefs) { msg ->
+            iphoneButton.isEnabled = true
             statusText.text = msg
             updateIphoneButton()
         }
@@ -3079,10 +3082,8 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
         bar.addView(radioButton)
         turboButton = button("Turbo") { setTurbo(!engine.isOn) }
         bar.addView(turboButton)
-        // Hand the car radio's Bluetooth to the iPhone and back (OBD stays connected).
-        // (The iPhone Bluetooth swap and the 💡 light were taken off the bar to make room for
-        // bigger buttons; Faults moved into Setup.)
-        iphoneButton = button("") { iphonePressed() }
+        // (The 💡 light was taken off the bar to make room for bigger buttons; Faults moved into
+        // Setup; the iPhone Bluetooth swap sits under the Wi-Fi button.)
         bar.addView(button("Setup") { setupMenu() })
         // Since the screen was made squarer for the car radio there isn't room for every button at
         // its natural width, so the buttons share whatever is left after the clock and countdown,
@@ -3124,6 +3125,15 @@ class MainActivity : Activity(), ObdConnection.Listener, DashCam.Listener {
             android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, dp(44f), Gravity.TOP or Gravity.START
         ).apply { setMargins(dp(10f), dp(8f), 0, 0) })
         updateHotspotButton()
+        // Under the Wi-Fi button: hand the car radio's Bluetooth to the iPhone and back (OBD stays
+        // connected). Big enough to hit while driving, same width whichever way round it is.
+        iphoneButton = button("") { iphonePressed() }
+        iphoneButton.textSize = 20f
+        iphoneButton.maxLines = 1
+        frame.addView(iphoneButton, android.widget.FrameLayout.LayoutParams(
+            dp(136f), dp(64f), Gravity.TOP or Gravity.START
+        ).apply { setMargins(dp(10f), dp(60f), 0, 0) })
+        updateIphoneButton()
 
         setContentView(frame)
         hideSystemBars()

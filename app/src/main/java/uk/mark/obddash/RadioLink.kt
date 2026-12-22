@@ -22,6 +22,8 @@ import android.os.Looper
 object RadioLink {
     private const val KEY_GIVEN = "radioGivenToIphone"
     private const val KEY_ADDRS = "radioBtAddrs"
+    /** What the car radio calls itself, so a Bluetooth speaker on this phone is left alone. */
+    private const val RADIO_NAME = "SWL-BT"
     private const val PRIORITY_OFF = 0
     private const val PRIORITY_ON = 100
 
@@ -68,7 +70,11 @@ object RadioLink {
         proxies.values.forEach { p ->
             p.connectedDevices.forEach { d -> if (d.address != obd) targets[d.address] = d }
         }
+        val radios = targets.filterValues { it.name?.startsWith(RADIO_NAME, ignoreCase = true) == true }
+        if (radios.isNotEmpty()) targets.keys.retainAll(radios.keys)
         if (targets.isEmpty()) {
+            // Not connected right now, but still stop the radio we know about getting back in.
+            savedRadios(adapter, prefs).forEach { d -> proxies.values.forEach { call(it, "setPriority", d, PRIORITY_OFF) } }
             prefs.edit().putBoolean(KEY_GIVEN, true).apply()
             return "Radio isn't connected to this phone – the iPhone can have it"
         }
@@ -88,14 +94,17 @@ object RadioLink {
         return "Let go of $names – the radio's free for the iPhone"
     }
 
+    private fun savedRadios(adapter: BluetoothAdapter, prefs: SharedPreferences): List<BluetoothDevice> =
+        prefs.getString(KEY_ADDRS, "")!!.split(",").filter { it.isNotBlank() }
+            .mapNotNull { try { adapter.getRemoteDevice(it) } catch (_: Exception) { null } }
+
     @SuppressLint("MissingPermission")
     private fun takeBack(adapter: BluetoothAdapter, proxies: Map<Int, BluetoothProfile>, prefs: SharedPreferences): String {
-        val addrs = prefs.getString(KEY_ADDRS, "")!!.split(",").filter { it.isNotBlank() }
+        val radios = savedRadios(adapter, prefs)
         prefs.edit().putBoolean(KEY_GIVEN, false).apply()
-        if (addrs.isEmpty()) return "Reconnect the radio from this phone's Bluetooth settings"
+        if (radios.isEmpty()) return "Reconnect the radio from this phone's Bluetooth settings"
         var ok = false
-        for (a in addrs) {
-            val d = try { adapter.getRemoteDevice(a) } catch (_: Exception) { continue }
+        for (d in radios) {
             for (p in proxies.values) {
                 call(p, "setPriority", d, PRIORITY_ON)
                 if (call(p, "connect", d)) ok = true
